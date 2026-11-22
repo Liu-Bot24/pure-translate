@@ -1,0 +1,581 @@
+import { browser } from 'wxt/browser';
+import { getLanguage, LANGUAGES } from '@/lib/languages';
+import { t } from '@/lib/i18n';
+import type { TranslateResponse } from '@/lib/messages';
+import { engineChoices, engineLabel } from '@/lib/router';
+import { engineForScene, type EffectiveSettings } from '@/lib/rules';
+import { hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
+import { alternateLanguage, joinLines, splitLines } from '@/lib/text-parts';
+import { TRANSLATION_TAG } from './model';
+import { createOverlay, icon, ICONS, isFullscreen, type Overlay } from './overlay';
+import { createPlayerBoundary, type PlayerBoundary } from './player-boundary';
+
+const CSS = `
+.bar{position:fixed;display:flex;align-items:center;gap:2px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);}
+.bar .translate{font-weight:600;color:var(--accent);}
+.bar button{height:28px;display:flex;align-items:center;}
+.card{position:fixed;width:380px;max-width:calc(100vw - 16px);max-height:min(70vh,520px);display:flex;flex-direction:column;border-radius:16px;background:var(--bg);box-shadow:var(--shadow);overflow:hidden;}
+.head{display:flex;align-items:center;gap:6px;padding:10px 10px 2px 16px;cursor:move;user-select:none;}
+.head .title{font-weight:600;}
+.head select{margin-left:auto;max-width:130px;}
+.head .close{color:var(--muted);padding:6px;}
+.body{overflow:auto;padding:8px 16px 14px;}
+.source{color:var(--muted);font-size:13px;white-space:pre-line;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;cursor:pointer;margin-bottom:10px;}
+.source.open{display:block;}
+.output{font-size:15px;line-height:1.7;white-space:pre-line;overflow-wrap:anywhere;min-height:1.6em;user-select:text;}
+.error{color:var(--danger);font-size:13px;cursor:pointer;}
+.foot{display:flex;align-items:center;gap:2px;padding:6px 10px;border-top:1px solid var(--line);}
+.foot button{flex:none;display:flex;align-items:center;gap:4px;min-height:26px;font-size:12px;color:var(--muted);white-space:nowrap;}
+.foot .replace{margin-left:auto;color:var(--accent);font-weight:600;font-size:13px;}
+.foot select{color:var(--muted);min-width:0;max-width:150px;margin-left:4px;}
+@media (max-width:300px){.foot{flex-wrap:wrap;}}
+`;
+
+const GUTTER = 8;
+const PARAGRAPH_SELECTOR = 'p,li,td,th,blockquote,dd,h1,h2,h3,h4,h5,h6,div';
+const MAX_AROUND_CHARS = 1000;
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', '']);
+/**
+ * A card that opened by itself on a selection waits this long before asking for a translation:
+ * text is often selected only to be copied, and a click elsewhere right after closes the card
+ * before anything was spent.
+ */
+const AUTO_SETTLE_MS = 400;
+
+interface Snapshot {
+  text: string;
+  /** The paragraph around the selection, which settles what a word means here. */
+  around?: string;
+  rect: DOMRect | null;
+  /** Restores this selection and replaces it; present only where the text can be edited. */
+  replace?: (translation: string) => void;
+}
+
+function deepActiveElement(): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+function activeSelection(): Selection | null {
+  const host = deepActiveElement()?.getRootNode();
+  const inShadow = host instanceof ShadowRoot ? (host as ShadowRoot & { getSelection?(): Selection | null }).getSelection?.() : null;
+  return inShadow ?? document.getSelection();
+}
+
+/** Selected text without any translations the page translator inserted into the range. */
+function selectedText(selection: Selection, range: Range): string {
+  const fragment = range.cloneContents();
+  const ours = fragment.querySelectorAll(TRANSLATION_TAG);
+  if (ours.length === 0) return selection.toString();
+  ours.forEach((el) => el.remove());
+  fragment.querySelectorAll('br,p,div,li,tr,h1,h2,h3,h4,h5,h6').forEach((el) => el.after('\n'));
+  return fragment.textContent ?? '';
+}
+
+function normalize(text: string): string {
+  return text
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement): Snapshot | null {
+  if (field instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(field.type)) return null;
+  const { selectionStart: start, selectionEnd: end } = field;
+  if (start === null || end === null || start === end) return null;
+  return {
+    text: normalize(field.value.slice(start, end)),
+    rect: field.getBoundingClientRect(),
+    replace: (translation) => {
+      field.focus();
+      field.setSelectionRange(start, end);
+      if (document.execCommand('insertText', false, translation)) return;
+      field.setRangeText(translation, start, end, 'end');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+  };
+}
+
+function readSelection(): Snapshot | null {
+  const active = deepActiveElement();
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+    return readFieldSelection(active);
+  }
+  const selection = activeSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  const rects = range.getClientRects();
+  const last = rects[rects.length - 1];
+  const anchor = selection.anchorNode;
+  const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement;
+  const editable = anchorElement instanceof HTMLElement && anchorElement.isContentEditable;
+  const saved = range.cloneRange();
+  const text = normalize(selectedText(selection, range));
+  const paragraph = anchorElement?.closest(PARAGRAPH_SELECTOR);
+  const around = normalize(paragraph?.textContent ?? '').slice(0, MAX_AROUND_CHARS);
+  return {
+    text,
+    around: around.length > text.length ? around : undefined,
+    rect: last && last.width + last.height > 0 ? last : null,
+    replace: editable
+      ? (translation) => {
+          const live = activeSelection();
+          live?.removeAllRanges();
+          live?.addRange(saved);
+          document.execCommand('insertText', false, translation);
+        }
+      : undefined,
+  };
+}
+
+function isBlankText(text: string): boolean {
+  return !/\p{L}/u.test(text);
+}
+
+async function inLanguage(text: string, target: string): Promise<boolean> {
+  const verdict = scriptVerdict(text, target);
+  if (verdict !== 'unknown') return verdict === 'target';
+  try {
+    const result = await browser.i18n.detectLanguage(text);
+    const top = result.languages[0];
+    // As for a paragraph on the page: mixed text in a language with its own script goes by the first guess.
+    return (!!result.isReliable || hasOwnScript(target)) && top?.language.split('-')[0] === target.split('-')[0];
+  } catch {
+    return false;
+  }
+}
+
+async function speechLanguage(text: string): Promise<string | undefined> {
+  try {
+    return (await browser.i18n.detectLanguage(text)).languages[0]?.language;
+  } catch {
+    return undefined;
+  }
+}
+
+async function copyText(text: string, overlay: Overlay) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Frames may be denied the clipboard API; a hidden field still copies.
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.style.cssText = 'position:fixed;opacity:0;';
+    overlay.root.appendChild(field);
+    field.select();
+    document.execCommand('copy');
+    field.remove();
+  }
+}
+
+function button(className: string, title: string, content: string | SVGSVGElement, onClick: () => void): HTMLButtonElement {
+  const el = document.createElement('button');
+  el.className = className;
+  el.title = title;
+  el.append(content);
+  // Keeping focus where it is keeps the page's selection alive.
+  el.addEventListener('mousedown', (event) => event.preventDefault());
+  el.addEventListener('click', onClick);
+  return el;
+}
+
+export class SelectionTranslator {
+  private overlay = createOverlay(CSS);
+  private surface = document.createElement('div');
+  private bar: HTMLElement | null = null;
+  private card: HTMLElement | null = null;
+  private snapshot: Snapshot | null = null;
+  private pointer = { x: 0, y: 0 };
+  private request = 0;
+  /** The request whose answer the card is waiting for, so it can be called off when the card moves on. */
+  private sentJob: string | null = null;
+  private translation = '';
+  /** What shows was done with during fullscreen; it is taken away on the way out. */
+  private leftOver = false;
+
+  constructor(
+    private settings: EffectiveSettings,
+    private readonly guard: PlayerBoundary = createPlayerBoundary(),
+  ) {
+    this.surface.className = 'surface';
+    this.overlay.root.appendChild(this.surface);
+    this.syncListeners();
+  }
+
+  updateSettings(next: EffectiveSettings) {
+    this.settings = next;
+    if (next.selectionMode === 'off') this.hideBar();
+    this.syncListeners();
+  }
+
+  destroy() {
+    this.closeAll();
+    this.listen(false);
+    this.overlay.remove();
+  }
+
+  private listening = false;
+
+  /**
+   * The page's clicks, keys and scrolling are only looked at while selecting may show something,
+   * or while something shows: a card opened from the menu with selecting switched off still closes.
+   */
+  private syncListeners() {
+    this.listen(this.settings.selectionMode !== 'off' || !!this.card || !!this.bar);
+  }
+
+  private listen(on: boolean) {
+    if (on === this.listening) return;
+    this.listening = on;
+    const method = on ? 'addEventListener' : 'removeEventListener';
+    window[method]('mouseup', this.onMouseUp as EventListener, { capture: true, passive: true });
+    window[method]('mousedown', this.onMouseDown as EventListener, { capture: true, passive: true });
+    window[method]('keyup', this.onKeyUp as EventListener, { capture: true, passive: true });
+    window[method]('keydown', this.onKeyDown as EventListener, { capture: true, passive: true });
+    window[method]('scroll', this.onScroll, { capture: true, passive: true });
+    document[method]('fullscreenchange', this.closeAll);
+    document[method]('webkitfullscreenchange', this.closeAll);
+  }
+
+  /** The selected stretch of page text; null in fields, editable text and players. */
+  pageRange(): Range | null {
+    if (isFullscreen()) return null;
+    const active = deepActiveElement();
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return null;
+    const selection = activeSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+    const anchor = selection.anchorNode;
+    const element = anchor instanceof Element ? anchor : anchor?.parentElement;
+    if (element instanceof HTMLElement && element.isContentEditable) return null;
+    this.guard.inspect(document);
+    if (anchor && this.guard.isInside(anchor)) return null;
+    return selection.getRangeAt(0);
+  }
+
+  /** From the right-click menu or the shortcut. fallback is the browser's copy of the text. */
+  translateCurrent(fallback?: string) {
+    if (isFullscreen()) return;
+    const current = this.readAllowed();
+    const text = current?.text || (fallback ? normalize(fallback) : '');
+    if (!text || isBlankText(text)) return;
+    this.openCard({ text, around: current?.around, rect: current?.rect ?? null, replace: current?.replace });
+  }
+
+  /** The selection, unless it lies in something we must keep out of. */
+  private readAllowed(): Snapshot | null {
+    if (isFullscreen()) return null;
+    this.guard.inspect(document);
+    const anchor = activeSelection()?.anchorNode;
+    if (anchor && this.guard.isInside(anchor)) return null;
+    return readSelection();
+  }
+
+  private onMouseDown = (event: MouseEvent) => {
+    if (this.overlay.contains(event)) return;
+    this.hideBar();
+    this.closeCard();
+  };
+
+  private onMouseUp = (event: MouseEvent) => {
+    if (this.overlay.contains(event) || event.button !== 0) return;
+    this.pointer = { x: event.clientX, y: event.clientY };
+    // The selection settles only after the event has run its course.
+    setTimeout(this.onSelectionSettled, 0);
+  };
+
+  private onKeyUp = (event: KeyboardEvent) => {
+    if (this.overlay.contains(event)) return;
+    const selecting = event.key === 'Shift' || (event.key === 'a' && (event.ctrlKey || event.metaKey));
+    if (selecting) setTimeout(this.onSelectionSettled, 0);
+  };
+
+  private onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') this.closeAll();
+  };
+
+  private onScroll = () => this.hideBar();
+
+  /** Takes the bar and the card away. During fullscreen they only go quiet: nodes leave on the way out. */
+  closeAll = () => {
+    if (isFullscreen()) return this.hush();
+    this.leftOver = false;
+    this.hideBar();
+    this.closeCard();
+  };
+
+  /** In a frame: the fullscreen elsewhere in the tab has ended. */
+  leftFullscreen() {
+    if (this.leftOver) this.closeAll();
+  }
+
+  private hush() {
+    if (!this.bar && !this.card) return;
+    this.leftOver = true;
+    this.request++;
+    this.callOff();
+    speechSynthesis.cancel();
+  }
+
+  private onSelectionSettled = () => {
+    if (this.settings.selectionMode === 'off' || this.card) return;
+    const snapshot = this.readAllowed();
+    if (!snapshot?.text || isBlankText(snapshot.text)) {
+      this.hideBar();
+      return;
+    }
+    if (this.settings.selectionMode === 'auto') void this.openCard(snapshot, true);
+    else this.showBar(snapshot);
+  };
+
+  private anchorRect(snapshot: Snapshot | null): DOMRect {
+    if (snapshot?.rect) return snapshot.rect;
+    if (this.pointer.x || this.pointer.y) return new DOMRect(this.pointer.x, this.pointer.y, 0, 0);
+    return new DOMRect(window.innerWidth / 2, window.innerHeight / 3, 0, 0);
+  }
+
+  private position(el: HTMLElement, anchor: DOMRect) {
+    const { width, height } = el.getBoundingClientRect();
+    const left = Math.min(Math.max(GUTTER, anchor.right - width / 2), window.innerWidth - width - GUTTER);
+    const below = anchor.bottom + GUTTER;
+    const top = below + height + GUTTER <= window.innerHeight ? below : Math.max(GUTTER, anchor.top - height - GUTTER);
+    el.style.left = `${Math.max(GUTTER, left)}px`;
+    el.style.top = `${top}px`;
+  }
+
+  private keepInView(el: HTMLElement) {
+    const { top, height } = el.getBoundingClientRect();
+    const lowest = window.innerHeight - height - GUTTER;
+    if (top > lowest) el.style.top = `${Math.max(GUTTER, lowest)}px`;
+  }
+
+  private showBar(snapshot: Snapshot) {
+    this.hideBar();
+    this.snapshot = snapshot;
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.append(
+      button('translate', t('翻译^action'), t('译^bar'), () => this.openCard(snapshot)),
+      button('speak', t('朗读'), icon(ICONS.speak), () => void this.speak(snapshot.text)),
+    );
+    this.bar = bar;
+    this.overlay.attach();
+    this.surface.appendChild(bar);
+    this.position(bar, this.anchorRect(snapshot));
+    this.syncListeners();
+  }
+
+  private hideBar() {
+    if (isFullscreen()) return this.hush();
+    this.bar?.remove();
+    this.bar = null;
+    this.syncListeners();
+  }
+
+  private closeCard() {
+    if (!this.card) return;
+    if (isFullscreen()) return this.hush();
+    this.card.remove();
+    this.card = null;
+    this.request++;
+    this.callOff();
+    speechSynthesis.cancel();
+    this.syncListeners();
+  }
+
+  /** An answer nobody will see: if the request has not gone out yet, it never does. */
+  private callOff() {
+    const job = this.sentJob;
+    this.sentJob = null;
+    if (!job) return;
+    try {
+      void browser.runtime.sendMessage({ type: 'cancelRequests', job }).catch(() => undefined);
+    } catch {
+      // The extension is gone, and so is what it had queued.
+    }
+  }
+
+  /** auto: opened by the selection itself rather than asked for. */
+  private async openCard(snapshot: Snapshot, auto = false) {
+    if (isFullscreen()) return;
+    this.hideBar();
+    this.closeCard();
+    this.snapshot = snapshot;
+    const ticket = this.request;
+    // The page the text was taken from, before anything here waits.
+    const address = location.href;
+
+    const source = document.createElement('div');
+    source.className = 'source';
+    source.textContent = snapshot.text;
+    source.title = t('展开或收起原文');
+    source.addEventListener('click', () => source.classList.toggle('open'));
+
+    const output = document.createElement('div');
+    output.className = 'output';
+
+    const language = document.createElement('select');
+    language.title = t('翻译成');
+    language.append(...LANGUAGES.map((lang) => new Option(lang.label, lang.code)));
+
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = t('翻译^action');
+    const head = document.createElement('div');
+    head.className = 'head';
+    head.append(title, language, button('close', t('关闭^close'), icon(ICONS.close), () => this.closeCard()));
+    this.makeDraggable(head);
+
+    const body = document.createElement('div');
+    body.className = 'body';
+    body.append(source, output);
+
+    const foot = document.createElement('div');
+    foot.className = 'foot';
+    foot.append(
+      button('speak-source', t('朗读原文'), icon(ICONS.speak), () => void this.speak(snapshot.text)),
+      button('copy', t('复制译文'), icon(ICONS.copy), () => {
+        if (this.translation) void copyText(this.translation, this.overlay);
+      }),
+      button('speak-output', t('朗读译文'), t('朗读译文^button'), () => {
+        if (this.translation) void this.speak(this.translation, language.value);
+      }),
+    );
+    const engine = document.createElement('select');
+    engine.title = t('翻译服务');
+    engine.className = 'engine';
+    engine.append(...engineChoices(this.settings).map(({ ref, label }) => new Option(label, ref)));
+    const chosen = engineForScene(this.settings, 'selection');
+    // A service still chosen but switched off is shown as such, not as an empty picker.
+    if (![...engine.options].some((option) => option.value === chosen)) engine.append(new Option(engineLabel(this.settings, chosen), chosen));
+    engine.value = chosen;
+    foot.append(engine);
+    if (snapshot.replace) {
+      foot.append(
+        button('replace', t('用译文替换选中的文字'), t('替换'), () => {
+          if (!this.translation || isFullscreen()) return;
+          snapshot.replace?.(this.translation);
+          this.closeCard();
+        }),
+      );
+    }
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.append(head, body, foot);
+    this.card = card;
+    this.syncListeners();
+    this.overlay.attach();
+    this.surface.appendChild(card);
+    this.position(card, this.anchorRect(snapshot));
+    // It grows as the answer comes: the buttons at its foot stay in the window.
+    new ResizeObserver(() => {
+      if (this.card === card) this.keepInView(card);
+    }).observe(card);
+
+    const run = () => void this.translate(snapshot, language.value, engine.value, output);
+    language.addEventListener('change', run);
+    engine.addEventListener('change', run);
+    output.addEventListener('click', () => {
+      if (output.querySelector('.error')) run();
+    });
+
+    const target = this.settings.targetLang;
+    const flip = await inLanguage(snapshot.text, target);
+    if (ticket !== this.request || this.card !== card) return;
+    language.value = flip ? alternateLanguage(target) : target;
+    if (auto) {
+      output.replaceChildren(Object.assign(document.createElement('span'), { className: 'spinner' }));
+      await new Promise((resolve) => setTimeout(resolve, AUTO_SETTLE_MS));
+      if (ticket !== this.request || this.card !== card) return;
+      // The site moved to another page meanwhile, which may go by other rules: not asked by itself.
+      if (location.href !== address) {
+        this.closeCard();
+        return;
+      }
+    }
+    run();
+  }
+
+  private async translate(snapshot: Snapshot, targetLang: string, engine: string, output: HTMLElement) {
+    if (isFullscreen()) return;
+    const { text, around } = snapshot;
+    // A new language or service for the same card: the answer to the earlier choice is not wanted.
+    this.callOff();
+    const ticket = ++this.request;
+    const job = `card#${ticket}`;
+    this.sentJob = job;
+    this.translation = '';
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner';
+    output.replaceChildren(spinner);
+
+    const { parts, lines } = splitLines(text);
+    let response: TranslateResponse;
+    try {
+      response = (await browser.runtime.sendMessage({
+        type: 'translate',
+        texts: lines,
+        scene: 'selection',
+        targetLang,
+        engine,
+        title: document.title,
+        around,
+        job,
+      })) as TranslateResponse;
+    } catch (error) {
+      response = { ok: false, error: (error as Error).message };
+    }
+    if (this.sentJob === job) this.sentJob = null;
+    if (ticket !== this.request) return;
+    if (isFullscreen()) return this.hush();
+    if (response?.ok) {
+      const translated = joinLines(parts, lines, response.translations);
+      this.translation = translated;
+      output.textContent = sameText(translated, text) ? t('{text}（与原文相同）', { text: translated }) : translated;
+      const language = getLanguage(targetLang);
+      output.lang = language.code;
+      output.dir = language.rtl ? 'rtl' : 'auto';
+    } else {
+      output.removeAttribute('dir');
+      const error = document.createElement('div');
+      error.className = 'error';
+      error.textContent = t('翻译失败，点击重试：{error}', { error: response?.error ?? t('未知错误') });
+      output.replaceChildren(error);
+    }
+  }
+
+  private async speak(text: string, lang?: string) {
+    if (speechSynthesis.speaking) {
+      speechSynthesis.cancel();
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    const resolved = lang ?? (await speechLanguage(text));
+    if (resolved) utterance.lang = resolved;
+    speechSynthesis.speak(utterance);
+  }
+
+  private makeDraggable(handle: HTMLElement) {
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.target !== handle && !(event.target as Element).classList.contains('title')) return;
+      const card = this.card;
+      if (!card) return;
+      const rect = card.getBoundingClientRect();
+      const dx = event.clientX - rect.left;
+      const dy = event.clientY - rect.top;
+      handle.setPointerCapture(event.pointerId);
+      const move = (e: PointerEvent) => {
+        card.style.left = `${Math.min(Math.max(0, e.clientX - dx), window.innerWidth - rect.width)}px`;
+        card.style.top = `${Math.min(Math.max(0, e.clientY - dy), window.innerHeight - 40)}px`;
+      };
+      const up = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+    });
+  }
+}

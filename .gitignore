@@ -1,0 +1,8 @@
+node_modules/
+.output/
+.wxt/
+.claude/
+CLAUDE.local.md
+AGENTS.md
+DEVELOPMENT_LOG.md
+*.log

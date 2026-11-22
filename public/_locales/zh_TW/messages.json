@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "純淨翻譯"
+  },
+  "extDescription": {
+    "message": "網頁雙語翻譯，支援多模型和智慧上下文，並避開影片播放器。"
+  },
+  "commandToggle": {
+    "message": "翻譯此頁面 / 顯示原文"
+  },
+  "commandDisplay": {
+    "message": "切換顯示方式：雙語對照 / 僅顯示譯文"
+  },
+  "commandSelection": {
+    "message": "翻譯 / 還原選取的段落"
+  }
+}

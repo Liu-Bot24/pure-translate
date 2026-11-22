@@ -1,0 +1,81 @@
+<div align="center">
+
+# Pure Translate
+
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.0.0) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.0.0) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.0.0) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.0.0)
+
+![Pure Translate](assets/promotional/pure-translate-1200x510-en.png)
+
+Languages: [简体中文](README.md) · [English](README-en.md)
+
+</div>
+
+## About
+
+**Web translation, pure and simple.**
+
+A lean alternative to Immersive Translate for Chrome and Edge, devoted to the page you're reading.
+
+No video or PDF translation, and no accounts. Free out of the box, and ready for your own models.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/bilingual-en.png" alt="Bilingual page" width="65%">
+  <img src="docs/images/popup-en.png" alt="Toolbar popup" width="32.3%">
+</p>
+
+<p align="center">
+  <img src="docs/images/styles-en.png" alt="Appearance" width="98%">
+</p>
+
+## Features
+
+### Translate anywhere
+
+- **Whole pages**: press `Alt+A` or use the context menu, then press again for the original.
+- **Bilingual view**: read both languages or only the translation, switching with `Alt+W`.
+- **Selections**: select text and press `Alt+S` to translate its paragraph in place.
+- **Input fields**: `` Alt+` `` (`` Option+` `` on Mac, customizable) replaces typed text.
+- **Hover**: hold a key to translate the paragraph under the pointer.
+- **Selection popup and floating button**: switch on whichever suits the way you work.
+
+### Read without distraction
+
+- **Layout kept**: links, bold, italics, inline code and small icons stay where they were.
+- **Translated as you read**: long pages and infinite scrolling translate as you scroll.
+- **Clear of video**: players are detected, and nothing floats over fullscreen.
+- **Appearance**: 11 styles with adjustable color, size and CSS.
+- **Light and dark themes**: follow the system or choose one.
+
+### Choose your models
+
+- **Free translation**: Google and Microsoft work with no setup, and one takes over when the other fails.
+- **Many APIs**: OpenAI-compatible, Anthropic-compatible, DeepL and DeepLX.
+- **Model pools**: failover or round robin across several models.
+- **Several API keys**: can take turns, and a failing key gives way to the next.
+- **A model for each task**: pages, selections, input and page reading each use their own.
+
+### Translate more accurately
+
+- **Writing styles**: 11 built in for technical, academic, legal, medical and more, plus your own.
+- **Smart context**: AI models learn the topic and key terms first, then translate with the preceding text in mind.
+
+### Tailor every site
+
+- **Automatic translation**: start by site or page language.
+- **Site rules**: set the model, language, style, appearance and scope for each site.
+
+### See what you use
+
+- **Translation cache**: repeated content appears without spending your quota again.
+- **Usage statistics**: calls, tokens and estimated cost by date, task and model.
+
+### English and Chinese interface
+
+- **Follows your browser**: English or Chinese from first use.
+- **Switch any time**: choose a language in More settings, effective at once.
+
+## Friends
+
+- [LINUX DO](https://linux.do/) — A community of idealists

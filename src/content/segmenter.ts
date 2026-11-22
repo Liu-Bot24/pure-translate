@@ -1,0 +1,531 @@
+import { isTranslatableText } from '../lib/text-filter';
+import { TRANSLATION_TAG, type Host, type Part, type Passage } from './model';
+import { OVERLAY_TAG } from './overlay';
+import { parentAcross } from './player-boundary';
+
+export interface SegmenterPolicy {
+  /** Subtree never touched: players, site exclusions. */
+  excluded(element: Element): boolean;
+  /** Skip navigation, header and footer elements that are outside main content (main, article, role=main). */
+  contentOnly(): boolean;
+  minLength(): number;
+  /** Use instead of node.data: translation-only display may have emptied the node. */
+  readText(node: Text): string;
+  /** A display:none element was skipped and may be shown later. */
+  hidden(element: Element): void;
+  /** An element was skipped for its visibility and may be seen later. */
+  invisible(element: Element): void;
+  shadow(root: ShadowRoot): void;
+}
+
+export interface Segmenter {
+  /** Start of a synchronous pass: anything cached from the DOM or styles is stale. */
+  beginPass(): void;
+  /** This element starts paragraphs of its own (as opposed to flowing within its parent's text). */
+  startsPassages(element: Element): boolean;
+  /** Nearest element at or above node that starts passages; null when something left alone or ignored is met first;
+      the shadow root when none is met inside a shadow tree. */
+  hostOf(node: Node): Host | null;
+  /** Whether an automatic scan may start here: the host and every ancestor, across shadow roots, allow it. */
+  canScan(host: Host): boolean;
+  /** The host's own passages. With descend, also the hosts to read next: its open shadow root (after
+      policy.shadow(root)) first, then nested hosts in document order. */
+  read(host: Host, descend: boolean): { passages: Passage[]; children: Host[] };
+  /** An element whose box shows where the passage is, for viewport observation. */
+  anchorOf(passage: Passage): Element | null;
+}
+
+const MAX_PARTS = 24;
+const ICON_HEIGHT = 32;
+/** A longer alt describes a picture; an emoji with joiners stays below this. */
+const EMOJI_ALT_LENGTH = 12;
+const LABEL_LENGTH = 24;
+const LABEL_WORDS = 4;
+
+// What an element is to the text around it.
+const SKIP = 0; // contributes nothing, divides nothing
+const WALL = 1; // divides the text and is never walked into
+const BLOCK = 2; // divides the text and has passages of its own
+const INLINE = 3; // flows within the text
+const BREAK = 4;
+const ATOM = 5; // within the sentence and repeated in the translation, without words: a formula
+const WORDS = 6; // within the sentence, with its words kept as they are
+const IMAGE = 7;
+const VOID = 8; // within the sentence, adding nothing: whitespace comes only from the text around it
+
+interface Info {
+  kind: number;
+  /** Computed display; for the kinds that need no style, just whether there is a box. */
+  display: string;
+  style: CSSStyleDeclaration | null;
+  /** An inline element that starts passages: it holds something that divides, or a shadow root. */
+  own?: boolean;
+  keepsNewlines?: boolean;
+  /** Weight, slant and colour of the text. */
+  look?: string;
+  scannable?: boolean;
+}
+
+const fixed = (kind: number, display: string): Info => ({ kind, display, style: null });
+const SKIPPED = fixed(SKIP, '');
+/** Skipped, yet sitting within a sentence: its paragraph is the one around it. */
+const ASIDE = fixed(SKIP, '');
+const WALLED = fixed(WALL, 'block');
+const LINE_BREAK = fixed(BREAK, '');
+const AN_ATOM = fixed(ATOM, 'inline');
+const SOME_WORDS = fixed(WORDS, 'inline');
+const AN_IMAGE = fixed(IMAGE, 'inline');
+// Out of the text for now only (aria-hidden, visibility): what is added below them may be scanned once they show.
+const UNSEEN = fixed(SKIP, '');
+const A_VOID = fixed(VOID, 'inline');
+const HIDDEN_VOID = fixed(VOID, 'inline');
+const HIDDEN_WALL = fixed(WALL, 'block');
+const FOR_NOW = new Set([UNSEEN, HIDDEN_VOID, HIDDEN_WALL]);
+
+// Local names: lowercase in the HTML, SVG and MathML namespaces alike.
+const UNRENDERED = new Set([
+  ...[TRANSLATION_TAG, OVERLAY_TAG, 'script', 'style', 'noscript', 'template', 'head', 'title', 'meta', 'link', 'base'],
+  ...['param', 'source', 'track', 'area'],
+]);
+const ANNOTATION = new Set(['rt', 'rp', 'wbr']);
+const LEFT_ALONE = new Set([
+  ...['input', 'textarea', 'select', 'option', 'optgroup', 'meter', 'progress'],
+  ...['video', 'audio', 'canvas', 'svg', 'map', 'iframe', 'frame', 'embed', 'object', 'hr'],
+]);
+const FORMULA_TAGS = new Set(['math', 'mjx-container']);
+const OURS = new Set([TRANSLATION_TAG, OVERLAY_TAG]);
+const CODE = new Set(['pre', 'code', 'kbd', 'samp', 'var', 'tt']);
+const PHRASE = new Set([
+  ...['b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'ins', 'mark', 'small', 'big', 'sub', 'sup', 'cite', 'q'],
+  ...['dfn', 'abbr'],
+]);
+const SITE_FRAME = new Set(['nav', 'header', 'footer']);
+const MAIN_CONTENT = 'main, article, [role="main"]';
+
+const classed = (names: string): RegExp => new RegExp(`(?:^|\\s)(?:${names})(?:\\s|$)`);
+const SCREEN_READER_ONLY = classed(
+  'sr-only|visually-hidden|visuallyhidden|screen-reader-text|screen-reader-only|show-for-sr|u-hidden-visually|' +
+    'a11y-hidden|assistive-text|element-invisible',
+);
+const NO_TRANSLATE = classed('notranslate');
+const FORMULA = classed('katex|MathJax');
+/** Icon fonts spell the icon as ligature text: one name, or nothing but a pseudo-element. */
+const ICON_NAME = /^\s*[\w-]{0,40}\s*$/;
+const ICON_FONT = /Material (?:Icons|Symbols)|Google (?:Symbols|Material Icons)|Font ?Awesome/i;
+/** Punctuation that stays attached to the word before it. */
+const CLOSING = /^[,.;:!?)\]}%\u3001\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\u300d\u300f\u201d\u2019]/;
+
+const COLLAPSIBLE = /[ \t\n\r\f]/;
+const COLLAPSIBLE_RUN = /[ \t\n\r\f]+/g;
+const KEEPS_NEWLINES = /^(?:preserve|preserve-breaks|break-spaces)$/;
+const TRANSPARENT = /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/;
+/** Computed displays that put an element inside its parent's lines. */
+const INLINE_LEVEL = /^(?:inline|contents|ruby|math)/;
+const FLEX_OR_GRID = /(?:flex|grid)$/;
+const LETTER = /\p{L}/u;
+const SEPARATORS = ['', ' ', '\n', '\n\n'] as const;
+const SPACE = 1;
+const NEWLINE = 2;
+
+/** A placeholder of the passage being read, and where its tags go in the payload. */
+interface Slot {
+  part: Part;
+  /** Index in the payload pieces; -1 once a group turned out to have no words. */
+  open: number;
+  close: number;
+  /** Payload content before and up to its end, to tell whether it wraps everything. */
+  from: number;
+  to: number;
+}
+
+export function createSegmenter(policy: SegmenterPolicy): Segmenter {
+  let infos = new Map<Element, Info>();
+
+  function classify(element: Element): Info {
+    let info = infos.get(element);
+    if (!info) infos.set(element, (info = inspect(element)));
+    return info;
+  }
+
+  function inspect(element: Element): Info {
+    const tag = element.localName;
+    if (tag === 'br') return LINE_BREAK; // also when CSS hides it
+    if (UNRENDERED.has(tag)) return SKIPPED;
+    // A slot with assigned nodes does not render its own children.
+    if (ANNOTATION.has(tag) || (tag === 'slot' && (element as HTMLSlotElement).assignedNodes().length > 0)) return ASIDE;
+    // Next to a shadow tree only what is slotted renders, yet the rest still has a computed style.
+    if (element.parentElement?.shadowRoot && !element.assignedSlot) return SKIPPED;
+
+    const alone = LEFT_ALONE.has(tag);
+    let formula = FORMULA_TAGS.has(tag);
+    let verbatim = CODE.has(tag);
+    let concealed = false;
+    if (element.hasAttributes()) {
+      const classes = element.getAttribute('class') ?? '';
+      if (SCREEN_READER_ONLY.test(classes)) return ASIDE;
+      formula ||= FORMULA.test(classes);
+      concealed = element.getAttribute('aria-hidden') === 'true';
+      verbatim ||=
+        tag !== 'html' && tag !== 'body' && (element.getAttribute('translate') === 'no' || NO_TRANSLATE.test(classes));
+    }
+    // The effective value: inherited, switched off by contenteditable=false, on everywhere under designMode.
+    if (policy.excluded(element) || (element as HTMLElement).isContentEditable) return WALLED;
+    if (SITE_FRAME.has(tag) && policy.contentOnly() && !element.closest(MAIN_CONTENT)) return WALLED;
+
+    const style = getComputedStyle(element);
+    const display = style.display;
+    if (display === 'none') policy.hidden(element);
+    // No display at all: not in a document.
+    if (display === 'none' || display === '') return SKIPPED;
+    if (style.visibility !== 'visible') {
+      policy.invisible(element);
+      return UNSEEN;
+    }
+    const inline = INLINE_LEVEL.test(display);
+    if (alone) return inline ? A_VOID : WALLED;
+    if (formula) return inline ? AN_ATOM : WALLED;
+    if (verbatim) return inline ? SOME_WORDS : WALLED;
+    if (concealed) return inline ? HIDDEN_VOID : HIDDEN_WALL;
+    if (tag === 'img') return inline ? AN_IMAGE : WALLED;
+    if (isIcon(element, style)) return inline ? A_VOID : WALLED;
+    return { kind: inline ? INLINE : BLOCK, display, style };
+  }
+
+  /** The font is looked at only where the content could be an icon's. */
+  function isIcon(element: Element, style: CSSStyleDeclaration): boolean {
+    const only = element.firstChild;
+    if (only && (only !== element.lastChild || only.nodeType !== Node.TEXT_NODE || !ICON_NAME.test((only as Text).data))) {
+      return false;
+    }
+    return ICON_FONT.test(style.fontFamily);
+  }
+
+  function startsOwn(element: Element, info: Info): boolean {
+    if (info.own === undefined) {
+      let own = element.shadowRoot !== null;
+      for (let child = element.firstElementChild; child && !own; child = child.nextElementSibling) {
+        own = divides(child, classify(child));
+      }
+      info.own = own;
+    }
+    return info.own;
+  }
+
+  function divides(element: Element, info: Info): boolean {
+    return info.kind === BLOCK || info.kind === WALL || (info.kind === INLINE && startsOwn(element, info));
+  }
+
+  // The passage being read. Text and payload get the same words but keep their own pending whitespace: a
+  // placeholder without words is something to put a space before in the payload only.
+  let text = '';
+  let pieces: string[] = [];
+  let slots: Slot[] = [];
+  let live = 0;
+  /** Counts what went into the payload: words and atoms. */
+  let content = 0;
+  let textGap = 0;
+  let payloadGap = 0;
+  /** The payload ends with a space written ahead of a group. */
+  let spaced = false;
+  /** An inline-block has begun, or one with words has ended: its words stand apart from what is next to it. */
+  let beforeBox = false;
+  let afterBox = false;
+  let first: Node | null = null;
+  let last: Node | null = null;
+
+  function reset(): void {
+    text = '';
+    pieces = [];
+    slots = [];
+    live = content = textGap = payloadGap = 0;
+    spaced = beforeBox = afterBox = false;
+    first = last = null;
+  }
+
+  const wider = (gap: number, by: number): number => (by === SPACE ? gap || SPACE : gap >= NEWLINE ? 3 : NEWLINE);
+
+  function gap(by: number): void {
+    textGap = wider(textGap, by);
+    if (by !== SPACE || !spaced) payloadGap = wider(payloadGap, by);
+  }
+
+  /** Whitespace shows only between content, which also trims every line. */
+  function settlePayload(): void {
+    if (content > 0 && payloadGap > 0) {
+      pieces.push(SEPARATORS[payloadGap] ?? '');
+      spaced = true;
+    }
+    payloadGap = 0;
+  }
+
+  function read(words: string): void {
+    if (text !== '') text += SEPARATORS[textGap] ?? '';
+    textGap = 0;
+    text += words;
+  }
+
+  function write(words: string): void {
+    settlePayload();
+    pieces.push(words);
+    content++;
+    spaced = false;
+  }
+
+  function standApart(words: string): void {
+    if (beforeBox || (afterBox && !CLOSING.test(words))) gap(SPACE);
+    beforeBox = afterBox = false;
+  }
+
+  function addText(node: Text, parent: Info): void {
+    const data = policy.readText(node);
+    if (data === '') return;
+    if (!data.includes('\n') || !keepsNewlines(parent)) return addCollapsed(data);
+    let line = 0;
+    for (const words of data.split('\n')) {
+      if (line++ > 0) gap(NEWLINE);
+      addCollapsed(words);
+    }
+  }
+
+  function addCollapsed(data: string): void {
+    if (COLLAPSIBLE.test(data)) {
+      data = data.replace(COLLAPSIBLE_RUN, ' ');
+      const start = data.startsWith(' ') ? 1 : 0;
+      const end = data.length - (data.endsWith(' ') ? 1 : 0);
+      if (start === 1) gap(SPACE);
+      if (end <= start) return;
+      addWords(data.slice(start, end));
+      if (end < data.length) gap(SPACE);
+    } else if (data !== '') {
+      addWords(data);
+    }
+  }
+
+  function addWords(words: string): void {
+    standApart(words);
+    read(words);
+    write(words);
+  }
+
+  function keepsNewlines(info: Info): boolean {
+    return (info.keepsNewlines ??=
+      info.style !== null && KEEPS_NEWLINES.test(info.style.getPropertyValue('white-space-collapse')));
+  }
+
+  function addAtom(element: Element, words: string, media: boolean): void {
+    if (live >= MAX_PARTS) {
+      if (words !== '') addWords(words);
+      return;
+    }
+    if (words !== '') standApart(words);
+    settlePayload();
+    slots.push({ part: { element, atom: true, media }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
+    live++;
+    content++;
+    spaced = false;
+    if (words !== '') read(words);
+  }
+
+  function addImage(image: HTMLImageElement): void {
+    const alt = image.alt;
+    if (alt.length <= EMOJI_ALT_LENGTH && alt.trim() !== '' && !LETTER.test(alt)) addAtom(image, alt, false);
+    else addAtom(image, '', (image.height || image.naturalHeight) > ICON_HEIGHT);
+  }
+
+  function wordsOf(element: Element): string {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let words = '';
+    while (walker.nextNode()) words += policy.readText(walker.currentNode as Text);
+    return words.replace(COLLAPSIBLE_RUN, ' ').trim();
+  }
+
+  function look(info: Info, style: CSSStyleDeclaration): string {
+    return (info.look ??= `${style.fontWeight} ${style.fontStyle} ${style.color}`);
+  }
+
+  /** Formatting a reader would miss in the translation. */
+  function formats(element: Element, info: Info, parent: Info): boolean {
+    const tag = element.localName;
+    if (tag === 'a') return element.hasAttribute('href');
+    if (PHRASE.has(tag)) return true;
+    const style = info.style;
+    if ((tag !== 'span' && tag !== 'font') || !style || !parent.style) return false;
+    return (
+      look(info, style) !== look(parent, parent.style) ||
+      style.textDecorationLine !== 'none' ||
+      !TRANSPARENT.test(style.backgroundColor)
+    );
+  }
+
+  /** Reads an element that flows within the text. */
+  function flow(element: Element, info: Info, parent: Info): void {
+    switch (info.kind) {
+      case BREAK:
+        return gap(NEWLINE);
+      case ATOM:
+        return addAtom(element, '', false);
+      case WORDS:
+        return addAtom(element, wordsOf(element), false);
+      case IMAGE:
+        return addImage(element as HTMLImageElement);
+      case INLINE:
+        break;
+      default:
+        return;
+    }
+    const box = info.display.startsWith('inline-');
+    const outer = beforeBox;
+    if (box) beforeBox = true;
+    let group: Slot | null = null;
+    if (live < MAX_PARTS && formats(element, info, parent)) {
+      if (beforeBox) gap(SPACE); // ahead of the tag, not inside it
+      settlePayload();
+      group = { part: { element, atom: false, media: false }, open: pieces.push('') - 1, close: -1, from: content, to: 0 };
+      slots.push(group);
+      live++;
+    }
+    const before = text.length;
+    for (let node = element.firstChild; node; node = node.nextSibling) {
+      if (node.nodeType === Node.TEXT_NODE) addText(node as Text, info);
+      else if (node.nodeType === Node.ELEMENT_NODE) flow(node as Element, classify(node as Element), info);
+    }
+    if (group) {
+      if (text.length > before) {
+        group.close = pieces.push('') - 1;
+        group.to = content;
+      } else {
+        group.open = -1;
+        live--;
+      }
+    }
+    if (box) {
+      if (text.length > before) afterBox = true;
+      else beforeBox = outer;
+    }
+  }
+
+  function finish(host: Host, sameLine: boolean, fillsHost: boolean, passages: Passage[]): void {
+    if (text.length >= policy.minLength() && isTranslatableText(text)) {
+      const parts = new Map<number, Part>();
+      const kept = slots.filter((slot) => slot.open >= 0);
+      const only = kept.length === 1 ? kept[0] : undefined;
+      const envelope = only && !only.part.atom && only.from === 0 && only.to === content ? only.part.element : null;
+      if (!envelope) {
+        kept.forEach((slot, index) => {
+          const id = index + 1;
+          parts.set(id, slot.part);
+          pieces[slot.open] = slot.part.atom ? `<x${id}/>` : `<g${id}>`;
+          if (!slot.part.atom) pieces[slot.close] = `</g${id}>`;
+        });
+      }
+      const nodes: Node[] = [];
+      for (let node = first; node; node = node === last ? null : node.nextSibling) {
+        const ours = node.nodeType === Node.ELEMENT_NODE && OURS.has((node as Element).localName);
+        if (node.nodeType === Node.TEXT_NODE || (node.nodeType === Node.ELEMENT_NODE && !ours)) nodes.push(node);
+      }
+      const label = text.length <= LABEL_LENGTH && !text.includes('\n') && text.split(' ').length <= LABEL_WORDS;
+      // trimEnd: a group without words may have left the space written ahead of it.
+      const payload = slots.length > 0 ? pieces.join('').trimEnd() : text;
+      passages.push({ host, nodes, text, payload, parts, envelope, fillsHost, sameLine: sameLine || label });
+    }
+    reset();
+  }
+
+  const hasBox = (element: Element): boolean => {
+    const { display } = classify(element);
+    return display !== '' && display !== 'contents';
+  };
+
+  return {
+    beginPass() {
+      infos = new Map();
+    },
+
+    startsPassages(element) {
+      const info = classify(element);
+      return info.kind === BLOCK || (info.kind === INLINE && startsOwn(element, info));
+    },
+
+    hostOf(node) {
+      for (let at: Node | null = node; at; at = at.parentNode) {
+        if (at.nodeType === Node.ELEMENT_NODE) {
+          const info = classify(at as Element);
+          if (info.kind === BLOCK || (info.kind === INLINE && startsOwn(at as Element, info))) return at as Element;
+          // What sits within a sentence is passed through; what divides it or is not displayed has no paragraph.
+          if (info.kind === WALL || info === SKIPPED) return null;
+        } else if (at.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
+          return (at as ShadowRoot).host ? (at as ShadowRoot) : null;
+        }
+      }
+      return null;
+    },
+
+    canScan(host) {
+      if (!host.isConnected) return false;
+      if (host.nodeType === Node.ELEMENT_NODE) {
+        const { kind } = classify(host as Element);
+        if (kind !== BLOCK && kind !== INLINE) return false;
+      }
+      const above: Info[] = [];
+      let allowed = true;
+      for (let at = parentAcross(host); at; at = parentAcross(at)) {
+        const info = classify(at);
+        if (FOR_NOW.has(info)) continue;
+        if (info.kind !== BLOCK && info.kind !== INLINE) allowed = false;
+        else if (info.scannable === undefined) above.push(info);
+        else allowed = info.scannable;
+        if (above[above.length - 1] !== info) break;
+      }
+      for (const info of above) info.scannable = allowed;
+      return allowed;
+    },
+
+    read(host, descend) {
+      const passages: Passage[] = [];
+      const children: Host[] = [];
+      const element = host.nodeType === Node.ELEMENT_NODE ? (host as Element) : null;
+      const root = element ? element.shadowRoot : null;
+      const info = classify(element ?? (host as ShadowRoot).host);
+      if (info.kind !== BLOCK && info.kind !== INLINE) return { passages, children };
+      const sameLine = element !== null && FLEX_OR_GRID.test(info.display);
+      if (root && descend) {
+        policy.shadow(root);
+        children.push(root);
+      }
+      let divided = false;
+      reset();
+      for (let node = host.firstChild; node; node = node.nextSibling) {
+        const before = content;
+        if (node.nodeType === Node.TEXT_NODE) {
+          // Next to a shadow tree only slotted text is rendered.
+          if (!root || (node as Text).assignedSlot) addText(node as Text, info);
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const child = classify(node as Element);
+          if (divides(node as Element, child)) {
+            divided = true;
+            finish(host, sameLine, false, passages);
+            if (descend && child.kind !== WALL) children.push(node as Element);
+          } else {
+            flow(node as Element, child, info);
+          }
+        }
+        if (content > before) {
+          first ??= node;
+          last = node;
+        }
+      }
+      finish(host, sameLine, !divided, passages);
+      return { passages, children };
+    },
+
+    anchorOf(passage) {
+      const host = passage.host;
+      if (host.nodeType === Node.ELEMENT_NODE && hasBox(host as Element)) return host as Element;
+      for (const node of passage.nodes) {
+        if (node.nodeType === Node.ELEMENT_NODE && hasBox(node as Element)) return node as Element;
+      }
+      for (let above = parentAcross(host); above; above = parentAcross(above)) if (hasBox(above)) return above;
+      return null;
+    },
+  };
+}

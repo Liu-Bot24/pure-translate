@@ -1,0 +1,197 @@
+import { browser } from 'wxt/browser';
+import { t } from '@/lib/i18n';
+import type { TranslateResponse } from '@/lib/messages';
+import type { EffectiveSettings } from '@/lib/rules';
+import { pressedShortcut, shortcutProblem } from '@/lib/shortcut';
+import { joinLines, splitLines } from '@/lib/text-parts';
+import { createOverlay, isFullscreen } from './overlay';
+
+const CSS = `
+.toast{position:fixed;display:flex;align-items:center;gap:6px;max-width:320px;padding:6px 12px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);font-size:13px;}
+.toast.error{color:var(--danger);}
+`;
+
+const ERROR_TOAST_MS = 4000;
+const IS_MAC = /Mac/i.test(navigator.userAgent);
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', '']);
+
+interface Target {
+  element: HTMLElement;
+  read(): string;
+  write(translation: string): void;
+}
+
+function fieldTarget(field: HTMLInputElement | HTMLTextAreaElement): Target {
+  return {
+    element: field,
+    read: () => field.value,
+    write: (translation) => {
+      field.focus();
+      field.select();
+      if (document.execCommand('insertText', false, translation)) return;
+      field.value = translation;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    },
+  };
+}
+
+/** Only the paragraph at the caret: a mail draft also holds a signature and quoted text. */
+function editableTarget(element: HTMLElement): Target | null {
+  const selection = element.ownerDocument.getSelection();
+  if (!selection?.rangeCount || !selection.isCollapsed) return null;
+  const caret = selection.getRangeAt(0).cloneRange();
+  selection.modify('extend', 'backward', 'paragraphboundary');
+  const range = selection.getRangeAt(0).cloneRange();
+  selection.removeAllRanges();
+  selection.addRange(caret);
+  // The caret may be anywhere in it: what follows up to the paragraph's end is part of it too.
+  selection.modify('extend', 'forward', 'paragraphboundary');
+  const ahead = selection.getRangeAt(0);
+  range.setEnd(ahead.endContainer, ahead.endOffset);
+  selection.removeAllRanges();
+  selection.addRange(caret);
+  return {
+    element,
+    read: () => range.toString(),
+    write: (translation) => {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand('insertText', false, translation);
+    },
+  };
+}
+
+/** The text field or editable area the caret is in, if what is in it may be rewritten. */
+function focusedEditable(): HTMLElement | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(active.type))) {
+    return active.readOnly || active.disabled ? null : active;
+  }
+  return active instanceof HTMLElement && active.isContentEditable ? active : null;
+}
+
+/** What in it would be translated: none in an editable area while text is selected. */
+function targetIn(element: HTMLElement): Target | null {
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return fieldTarget(element);
+  return editableTarget(element);
+}
+
+/**
+ * A key not taken is the page's, untouched. The exception is Option on a Mac, which would type a
+ * character or start an accent; with Alt on a PC, or with Ctrl, nothing is typed anyway.
+ */
+function leaveToPage(event: KeyboardEvent) {
+  if (IS_MAC && event.altKey && !event.ctrlKey && !event.metaKey) event.preventDefault();
+}
+
+/** The chosen shortcut replaces what was typed with its translation; Ctrl+Z brings it back. */
+export class InputTranslator {
+  private overlay = createOverlay(CSS);
+  private toast: HTMLElement | null = null;
+  private toastTimer: number | undefined;
+  private busy = false;
+  private listening = false;
+
+  constructor(private settings: EffectiveSettings) {
+    this.listen(!!settings.inputLang);
+  }
+
+  updateSettings(next: EffectiveSettings) {
+    this.settings = next;
+    this.listen(!!next.inputLang);
+  }
+
+  destroy() {
+    this.listen(false);
+    this.hideToast();
+    this.overlay.remove();
+  }
+
+  /** Keys typed on the page are only looked at while input translation is on. */
+  private listen(on: boolean) {
+    if (on === this.listening) return;
+    this.listening = on;
+    if (on) document.addEventListener('keydown', this.onKeyDown, { capture: true });
+    else document.removeEventListener('keydown', this.onKeyDown, { capture: true });
+  }
+
+  private onKeyDown = (event: KeyboardEvent) => {
+    if (!this.settings.inputLang || event.isComposing || pressedShortcut(event) !== this.settings.inputShortcut) return;
+    // The page took the key for itself first.
+    if (event.defaultPrevented) return;
+    // Chosen on another layout or brought in with a backup, it may be what edits text on this one.
+    if (shortcutProblem(this.settings.inputShortcut, event.key, IS_MAC)) return;
+    const element = focusedEditable();
+    // Outside a text field the key is the page's, as if this were not here.
+    if (!element) return;
+    const target = isFullscreen() ? null : targetIn(element);
+    const text = target?.read().trim() ?? '';
+    if (!target || !/\p{L}/u.test(text)) return leaveToPage(event);
+    // Taken: the page does not act on it as well.
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat || this.busy) return;
+    void this.translate(target, text);
+  };
+
+  private async translate(target: Target, text: string) {
+    this.busy = true;
+    this.showToast(target.element, t('翻译中…'), false);
+    const { parts, lines } = splitLines(text);
+    let response: TranslateResponse;
+    try {
+      response = (await browser.runtime.sendMessage({
+        type: 'translate',
+        texts: lines,
+        scene: 'input',
+        targetLang: this.settings.inputLang,
+      })) as TranslateResponse;
+    } catch (error) {
+      response = { ok: false, error: (error as Error).message };
+    }
+    this.busy = false;
+    if (!response?.ok) {
+      this.showToast(target.element, t('翻译失败：{error}', { error: response?.error ?? t('未知错误') }), true);
+      return;
+    }
+    this.hideToast();
+    // The text changed while waiting: the user's newer words win. So does a fullscreen entered meanwhile.
+    if (target.read().trim() !== text || isFullscreen()) return;
+    const translation = joinLines(parts, lines, response.translations);
+    // Already in that language: rewriting the very same words would only move the caret and add an undo step.
+    if (translation.trim() === text) return;
+    target.write(translation);
+  }
+
+  private showToast(anchor: HTMLElement, text: string, isError: boolean) {
+    this.hideToast();
+    // Not even a note is put on the page while something is fullscreen.
+    if (isFullscreen()) return;
+    const surface = document.createElement('div');
+    surface.className = 'surface';
+    const toast = document.createElement('div');
+    toast.className = `toast${isError ? ' error' : ''}`;
+    if (!isError) {
+      const spinner = document.createElement('span');
+      spinner.className = 'spinner';
+      toast.append(spinner);
+    }
+    toast.append(text);
+    surface.appendChild(toast);
+    this.toast = surface;
+    this.overlay.attach();
+    this.overlay.root.appendChild(surface);
+    const rect = anchor.getBoundingClientRect();
+    const box = toast.getBoundingClientRect();
+    toast.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - box.width - 8))}px`;
+    toast.style.top = `${rect.top > box.height + 12 ? rect.top - box.height - 6 : rect.bottom + 6}px`;
+    if (isError) this.toastTimer = window.setTimeout(() => this.hideToast(), ERROR_TOAST_MS);
+  }
+
+  private hideToast() {
+    clearTimeout(this.toastTimer);
+    this.toast?.remove();
+    this.toast = null;
+  }
+}

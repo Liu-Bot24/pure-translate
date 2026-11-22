@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "Bilingual web translation with multiple models and smart context, staying clear of video playback."
+  },
+  "commandToggle": {
+    "message": "Translate this page / show original"
+  },
+  "commandDisplay": {
+    "message": "Switch display: bilingual / translation only"
+  },
+  "commandSelection": {
+    "message": "Translate / restore the selected paragraph"
+  }
+}

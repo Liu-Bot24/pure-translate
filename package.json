@@ -1,0 +1,29 @@
+{
+  "name": "pure-translate",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "不打扰视频的完整网页翻译扩展",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "dev:edge": "wxt -b edge",
+    "build": "wxt build",
+    "build:edge": "wxt build -b edge",
+    "zip": "wxt zip",
+    "zip:edge": "wxt zip -b edge",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "python tests/e2e/run_e2e.py",
+    "postinstall": "wxt prepare"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.6",
+    "typescript": "^5.9.3",
+    "vitest": "5.0.5",
+    "wxt": "0.21.4"
+  },
+  "dependencies": {
+    "preact": "^11.1.0"
+  }
+}

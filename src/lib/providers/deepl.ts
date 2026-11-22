@@ -1,0 +1,61 @@
+import { deeplCode } from '../languages';
+import { escapeAroundMarkup } from '../markup';
+import { parseHeaders } from '../settings';
+import { decodeEntities } from './entities';
+import { charCount, ProviderError, requestJson, trimUrl, type ProviderCall, type TranslateRequest } from './types';
+import { t } from '../i18n';
+
+export async function translateDeepl(call: ProviderCall, { texts, target }: TranslateRequest): Promise<string[]> {
+  if (!call.apiKey) throw new ProviderError(t('尚未填写 {name} 的 API Key', { name: call.provider.name }), false);
+  const data = (await requestJson(
+    `${trimUrl(call.provider.baseUrl)}/translate`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `DeepL-Auth-Key ${call.apiKey}`,
+        ...parseHeaders(call.provider.headers),
+      },
+      body: JSON.stringify({ text: texts.map(escapeAroundMarkup), target_lang: deeplCode(target), tag_handling: 'xml' }),
+    },
+    call.provider.name,
+    call.provider.timeoutSec,
+    call.gate,
+  )) as { translations?: { text?: unknown }[] };
+  const items = data?.translations;
+  if (!Array.isArray(items) || items.length !== texts.length) {
+    call.report?.({ failed: 1 });
+    throw new ProviderError(t('{name} 返回格式异常', { name: call.provider.name }), false);
+  }
+  call.report?.({ chars: charCount(texts) });
+  return items.map((item) => (typeof item.text === 'string' ? decodeEntities(item.text) : ''));
+}
+
+/** DeepLX takes one text per request. */
+export async function translateDeeplx(call: ProviderCall, { texts, target }: TranslateRequest): Promise<string[]> {
+  return Promise.all(
+    texts.map(async (text) => {
+      const data = (await requestJson(
+        call.provider.baseUrl.trim(),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(call.apiKey ? { Authorization: `Bearer ${call.apiKey}` } : {}),
+            ...parseHeaders(call.provider.headers),
+          },
+          body: JSON.stringify({ text, source_lang: 'auto', target_lang: deeplCode(target).split('-')[0] }),
+        },
+        call.provider.name,
+        call.provider.timeoutSec,
+        call.gate,
+      )) as { data?: unknown };
+      if (typeof data?.data !== 'string') {
+        call.report?.({ failed: 1 });
+        throw new ProviderError(t('{name} 返回格式异常', { name: call.provider.name }), false);
+      }
+      call.report?.({ chars: charCount([text]) });
+      return data.data;
+    }),
+  );
+}

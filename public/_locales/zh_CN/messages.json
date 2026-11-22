@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "纯净翻译"
+  },
+  "extDescription": {
+    "message": "网页双语翻译，支持多模型和智能上下文，并避开视频播放器。"
+  },
+  "commandToggle": {
+    "message": "翻译此页面 / 显示原文"
+  },
+  "commandDisplay": {
+    "message": "切换显示方式：双语对照 / 仅显示译文"
+  },
+  "commandSelection": {
+    "message": "翻译 / 还原选中的段落"
+  }
+}
