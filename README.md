@@ -6,6 +6,8 @@
 
 ![纯净翻译](assets/promotional/pure-translate-1200x510-zh.png)
 
+**[从 Chrome 应用商店安装](https://chromewebstore.google.com/detail/nldmjhlkjldmfbmimnmkgiaeefkcndjh)**
+
 Languages: [简体中文](README.md) · [English](README-en.md)
 
 </div>

@@ -6,6 +6,8 @@
 
 ![Pure Translate](assets/promotional/pure-translate-1200x510-en.png)
 
+**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/nldmjhlkjldmfbmimnmkgiaeefkcndjh)**
+
 Languages: [简体中文](README.md) · [English](README-en.md)
 
 </div>
