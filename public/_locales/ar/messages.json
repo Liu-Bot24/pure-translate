@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - ترجمة صفحات الويب بلغتين | ذكاء اصطناعي بسيط مفتوح المصدر"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "ترجمة الصفحات والنص المحدد والمؤشر وحقول الكتابة بذكائك الاصطناعي. بلا عضوية أو بيع رموز أو خدمات مدفوعة مدمجة."
+  },
+  "commandToggle": {
+    "message": "ترجمة الصفحة / عرض الأصل"
+  },
+  "commandDisplay": {
+    "message": "تبديل العرض: لغتان / الترجمة فقط"
+  },
+  "commandSelection": {
+    "message": "ترجمة / استعادة الفقرة المحددة"
+  }
+}

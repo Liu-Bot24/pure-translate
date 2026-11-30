@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - 몰입형 이중 언어 웹페이지 번역·드래그 번역 | 가볍고 심플한 오픈소스 AI 확장"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "웹페이지 전체, 드래그, 마우스 오버, 입력창을 한국어로 번역. OpenAI, DeepSeek, Claude 등 내 AI 연결. 멤버십, 토큰 판매, 내장 유료 서비스가 없습니다."
+  },
+  "commandToggle": {
+    "message": "이 페이지 번역 / 원문 보기"
+  },
+  "commandDisplay": {
+    "message": "보기 전환: 이중 언어 / 번역문만"
+  },
+  "commandSelection": {
+    "message": "선택한 문단 번역 / 되돌리기"
+  }
+}

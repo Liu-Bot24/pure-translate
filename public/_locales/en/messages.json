@@ -1,9 +1,12 @@
 {
   "extName": {
+    "message": "Pure Translate - Immersive Bilingual Web Translator | Simple Open-Source AI"
+  },
+  "brandName": {
     "message": "Pure Translate"
   },
   "extDescription": {
-    "message": "Bilingual web translation with multiple models and smart context, staying clear of video playback."
+    "message": "Translate web pages, selected text, hover and inputs with your own AI. No membership, token sales or paid built-in services."
   },
   "commandToggle": {
     "message": "Translate this page / show original"

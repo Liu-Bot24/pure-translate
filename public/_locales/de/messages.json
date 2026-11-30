@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - Webseiten zweisprachig übersetzen | Leichte Open-Source-KI"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "Seiten, Auswahl, Hover und Eingaben mit eigener KI übersetzen. Kein Abo, kein Token-Verkauf, keine integrierten Bezahldienste."
+  },
+  "commandToggle": {
+    "message": "Seite übersetzen / Original anzeigen"
+  },
+  "commandDisplay": {
+    "message": "Ansicht: zweisprachig / nur Übersetzung"
+  },
+  "commandSelection": {
+    "message": "Markierten Absatz übersetzen / zurücksetzen"
+  }
+}

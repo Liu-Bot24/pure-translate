@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - แปลหน้าเว็บสองภาษา | AI โอเพนซอร์ส เรียบง่ายและเบา"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "แปลหน้าเว็บ ข้อความที่เลือก ชี้เมาส์ และช่องพิมพ์ด้วย AI ของคุณ ไม่มีสมาชิก ไม่ขายโทเคน ไม่มีบริการเสียเงินในตัว"
+  },
+  "commandToggle": {
+    "message": "แปลหน้านี้ / ดูต้นฉบับ"
+  },
+  "commandDisplay": {
+    "message": "สลับ: สองภาษา / คำแปลเท่านั้น"
+  },
+  "commandSelection": {
+    "message": "แปล / คืนค่าย่อหน้าที่เลือก"
+  }
+}

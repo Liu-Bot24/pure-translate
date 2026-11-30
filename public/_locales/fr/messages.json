@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - Traducteur de page web bilingue | IA légère, open source"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "Traduire pages, sélection, survol et saisie avec votre IA. Ni abonnement, ni vente de jetons, ni service payant intégré."
+  },
+  "commandToggle": {
+    "message": "Traduire cette page / afficher l’original"
+  },
+  "commandDisplay": {
+    "message": "Affichage : bilingue / traduction seule"
+  },
+  "commandSelection": {
+    "message": "Traduire / rétablir le paragraphe sélectionné"
+  }
+}

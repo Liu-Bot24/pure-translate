@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - Dịch trang web song ngữ, bôi đen | AI gọn nhẹ, mã nguồn mở"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "Dịch trang, bôi đen, di chuột và ô nhập bằng AI của bạn. Không hội viên, không bán token, không tích hợp dịch vụ trả phí."
+  },
+  "commandToggle": {
+    "message": "Dịch trang này / xem bản gốc"
+  },
+  "commandDisplay": {
+    "message": "Đổi chế độ: song ngữ / chỉ bản dịch"
+  },
+  "commandSelection": {
+    "message": "Dịch / khôi phục đoạn đã chọn"
+  }
+}

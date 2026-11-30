@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - İki Dilli Web Sayfası Çeviri | Sade, Açık Kaynak AI"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "Sayfa, seçim, imleç ve giriş alanlarını kendi AI'ınızla çevirin. Üyelik, token satışı ve yerleşik ücretli hizmet yok."
+  },
+  "commandToggle": {
+    "message": "Sayfayı çevir / özgün metni göster"
+  },
+  "commandDisplay": {
+    "message": "Görünüm: iki dilli / yalnızca çeviri"
+  },
+  "commandSelection": {
+    "message": "Seçili paragrafı çevir / geri al"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - 没入型の対訳ページ翻訳・範囲選択翻訳 | 軽量でシンプルなオープンソース AI 拡張機能"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "ウェブページ全体を日本語に翻訳。対訳、範囲選択、マウスオーバー、入力欄に対応し、OpenAI、DeepSeek、Claude など自分の AI を接続可能。会員制、トークン販売、有料の内蔵サービスはありません。"
+  },
+  "commandToggle": {
+    "message": "このページを翻訳 / 原文を表示"
+  },
+  "commandDisplay": {
+    "message": "表示切替：対訳 / 訳文のみ"
+  },
+  "commandSelection": {
+    "message": "選択した段落を翻訳 / 元に戻す"
+  }
+}

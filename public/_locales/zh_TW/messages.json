@@ -1,9 +1,12 @@
 {
   "extName": {
+    "message": "純淨翻譯 - 沉浸式雙語對照網頁翻譯、反白翻譯 | 輕量開源的簡約AI翻譯擴充功能"
+  },
+  "brandName": {
     "message": "純淨翻譯"
   },
   "extDescription": {
-    "message": "網頁雙語翻譯，支援多模型和智慧上下文，並避開影片播放器。"
+    "message": "一鍵將英文、日文等網頁翻譯成中文，支援整頁雙語對照、反白、懸停和輸入框翻譯，可串接 DeepSeek、OpenAI、Claude 等 AI 模型。沒有會員、不賣 Token、沒有內建付費服務，簡潔不臃腫。"
   },
   "commandToggle": {
     "message": "翻譯此頁面 / 顯示原文"

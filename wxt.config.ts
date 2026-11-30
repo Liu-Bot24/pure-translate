@@ -3,9 +3,9 @@ import { defineConfig } from 'wxt';
 export default defineConfig({
   srcDir: 'src',
   hooks: {
-    // A popup's <title> would otherwise stand in for the title in the browser's language.
+    // The toolbar shows the short brand: extName is the longer store title, and a popup's <title> would not follow the browser's language.
     'build:manifestGenerated': (_wxt, manifest) => {
-      if (manifest.action) manifest.action.default_title = '__MSG_extName__';
+      if (manifest.action) manifest.action.default_title = '__MSG_brandName__';
     },
   },
   manifest: {

@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "Pure Translate - Terjemahkan Halaman Web Dwibahasa | AI Ringan Open Source"
+  },
+  "brandName": {
+    "message": "Pure Translate"
+  },
+  "extDescription": {
+    "message": "Terjemahkan halaman web, teks pilihan, hover dan input dengan AI Anda. Tanpa membership, jual token, atau layanan berbayar bawaan."
+  },
+  "commandToggle": {
+    "message": "Terjemahkan halaman / lihat asli"
+  },
+  "commandDisplay": {
+    "message": "Ganti tampilan: dwibahasa / terjemahan saja"
+  },
+  "commandSelection": {
+    "message": "Terjemahkan / pulihkan paragraf pilihan"
+  }
+}

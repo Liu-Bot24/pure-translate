@@ -1296,7 +1296,7 @@ def group_language(env):
     chinese.options.wait_for_selector("#nav-general")
     check("中文浏览器首次使用: 界面是中文",
           chinese.options.inner_text("#nav-general") == "常用设置" and chinese.options.evaluate("document.documentElement.lang") == "zh-CN")
-    check("中文浏览器: 扩展名是纯净翻译", chinese.options.evaluate("chrome.i18n.getMessage('extName')") == "纯净翻译")
+    check("中文浏览器: 扩展名是纯净翻译", chinese.options.evaluate("chrome.i18n.getMessage('extName')").startswith("纯净翻译"))
     check("中文浏览器首次使用: 翻译成简体中文", chinese.options.input_value("#targetLang") == "zh-CN")
     check("中文浏览器: 工具栏提示是纯净翻译", chinese.options.evaluate("chrome.action.getTitle({})") == "纯净翻译")
     chinese.context.close()
@@ -1307,7 +1307,7 @@ def group_language(env):
     options.wait_for_selector("#nav-general")
     check("英文浏览器首次使用: 界面是英文",
           options.inner_text("#nav-general") == "General" and options.evaluate("document.documentElement.lang") == "en-US")
-    check("英文浏览器: 扩展名是 Pure Translate", options.evaluate("chrome.i18n.getMessage('extName')") == "Pure Translate")
+    check("英文浏览器: 扩展名是 Pure Translate", options.evaluate("chrome.i18n.getMessage('extName')").startswith("Pure Translate"))
     check("英文浏览器首次使用: 翻译成英文", options.input_value("#targetLang") == "en")
     check("英文浏览器: 工具栏提示是 Pure Translate", options.evaluate("chrome.action.getTitle({})") == "Pure Translate")
     link = options.locator(".author-link")
