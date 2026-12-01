@@ -1,11 +1,11 @@
-import type { ProviderConfig } from '../settings';
-import { chatAnthropic, listAnthropicModels } from './anthropic';
+import { providerName, type ProviderConfig } from '../settings';
+import { chatAnthropic, imageAnthropic, listAnthropicModels } from './anthropic';
 import { translateDeepl, translateDeeplx } from './deepl';
 import { translateGoogle } from './google';
 import { translateWithChat, type ChatFunction } from './llm';
 import { translateMicrosoft } from './microsoft';
-import { chatOpenAi, listOpenAiModels } from './openai';
-import { ProviderError, type ProviderCall, type TranslateRequest } from './types';
+import { chatOpenAi, imageOpenAi, listOpenAiModels } from './openai';
+import { ProviderError, type ImageRequest, type ProviderCall, type TranslateRequest } from './types';
 import { t } from '../i18n';
 
 function chatFunction(provider: ProviderConfig): ChatFunction | null {
@@ -34,6 +34,18 @@ export async function chat(call: ProviderCall, system: string, user: string): Pr
   const run = chatFunction(call.provider);
   if (!run) throw new ProviderError(t('{name} 不是大模型', { name: call.provider.name }), false);
   return run(call, system, user);
+}
+
+/** The text in an image, translated; empty when the image holds none. */
+export async function translateImage(call: ProviderCall, request: ImageRequest): Promise<string> {
+  switch (call.provider.kind) {
+    case 'openai':
+      return imageOpenAi(call, request);
+    case 'anthropic':
+      return imageAnthropic(call, request);
+    default:
+      throw new ProviderError(t('{name} 不能翻译图片', { name: providerName(call.provider) }), false);
+  }
 }
 
 /** Speech, image and embedding models cannot translate, so pickers hide them by default. */

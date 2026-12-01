@@ -65,6 +65,9 @@ export function GeneralPage({ settings, update }: PageProps) {
         <Field label={t('输入框翻译')}>
           <EngineSelect id="inputEngine" settings={settings} value={settings.inputEngine} emptyLabel={t('与网页翻译相同')} onChange={(inputEngine) => void update({ inputEngine })} />
         </Field>
+        <Field label={t('图片翻译')} hint={t('选好能识别图片的模型后，右键图片会出现“翻译图片”。')}>
+          <EngineSelect id="imageEngine" settings={settings} value={settings.imageEngine} emptyLabel={t('关闭')} imageOnly onChange={(imageEngine) => void update({ imageEngine })} />
+        </Field>
       </Card>
     </>
   );

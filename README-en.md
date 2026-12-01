@@ -2,7 +2,7 @@
 
 # Pure Translate
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.0.0) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.0.0) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.0.0) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.0.0)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.0) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.0) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.0) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.0)
 
 ![Pure Translate](assets/promotional/pure-translate-1200x510-en.png)
 
@@ -40,6 +40,7 @@ No video or PDF translation, and no accounts. Free out of the box, and ready for
 - **Selections**: select text and press `Alt+S` to translate its paragraph in place.
 - **Input fields**: `` Alt+` `` (`` Option+` `` on Mac, customizable) replaces typed text.
 - **Hover**: hold a key to translate the paragraph under the pointer.
+- **Images**: right-click an image to see the text in it translated alongside, with a model that reads images.
 - **Selection popup and floating button**: switch on whichever suits the way you work.
 
 ### Read without distraction
@@ -56,7 +57,7 @@ No video or PDF translation, and no accounts. Free out of the box, and ready for
 - **Many APIs**: OpenAI-compatible, Anthropic-compatible, DeepL and DeepLX.
 - **Model pools**: failover or round robin across several models.
 - **Several API keys**: can take turns, and a failing key gives way to the next.
-- **A model for each task**: pages, selections, input and page reading each use their own.
+- **A model for each task**: pages, selections, input, images and page reading each use their own.
 
 ### Translate more accurately
 

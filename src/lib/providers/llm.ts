@@ -1,9 +1,16 @@
+import type { Language } from '../languages';
 import { buildSystemPrompt } from '../prompts';
 import { parseJsonObject } from '../settings';
 import { ProviderError, type ProviderCall, type TranslateRequest } from './types';
 import { t } from '../i18n';
 
 export type ChatFunction = (call: ProviderCall, system: string, user: string) => Promise<string>;
+
+export const IMAGE_SYSTEM_PROMPT = 'You translate the text that appears in images. Reply with the translation only: no notes, no description of the image.';
+
+export function imageInstruction(target: Language): string {
+  return `Translate all text in this image into ${target.english}, in reading order, keeping its line breaks. If the image contains no text, reply with nothing.`;
+}
 
 /** Request parameters after model overrides on top of the provider's own. */
 export function chatParams(call: ProviderCall) {

@@ -50,6 +50,26 @@ export interface TranslateRequest {
   prompt: PromptInput;
 }
 
+/** An image ready to send: its bytes in base64 and their type. */
+export interface ImagePayload {
+  mime: string;
+  base64: string;
+}
+
+export interface ImageRequest {
+  image: ImagePayload;
+  target: Language;
+}
+
+export function dataUrl(image: ImagePayload): string {
+  return `data:${image.mime};base64,${image.base64}`;
+}
+
+/** A model's answer without the thinking some put before it. */
+export function withoutThinking(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^[\s\S]*<\/think>/i, '').trim();
+}
+
 export class ProviderError extends Error {
   constructor(
     message: string,

@@ -1,8 +1,8 @@
 import { browser } from 'wxt/browser';
 import { getLanguage, LANGUAGES } from '@/lib/languages';
 import { t } from '@/lib/i18n';
-import type { TranslateResponse } from '@/lib/messages';
-import { engineChoices, engineLabel } from '@/lib/router';
+import type { ImageResponse, TranslateResponse } from '@/lib/messages';
+import { engineChoices, engineLabel, imageEngineChoices } from '@/lib/router';
 import { engineForScene, type EffectiveSettings } from '@/lib/rules';
 import { hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
 import { alternateLanguage, joinLines, splitLines } from '@/lib/text-parts';
@@ -24,6 +24,8 @@ const CSS = `
 .source.open{display:block;}
 .output{font-size:15px;line-height:1.7;white-space:pre-line;overflow-wrap:anywhere;min-height:1.6em;user-select:text;}
 .error{color:var(--danger);font-size:13px;cursor:pointer;}
+.thumb{display:block;max-width:100%;max-height:120px;margin:0 auto 10px;border-radius:8px;object-fit:contain;}
+.none{color:var(--muted);font-size:13px;}
 .foot{display:flex;align-items:center;gap:2px;padding:6px 10px;border-top:1px solid var(--line);}
 .foot button{flex:none;display:flex;align-items:center;gap:4px;min-height:26px;font-size:12px;color:var(--muted);white-space:nowrap;}
 .foot .replace{margin-left:auto;color:var(--accent);font-weight:600;font-size:13px;}
@@ -170,6 +172,17 @@ async function copyText(text: string, overlay: Overlay) {
   }
 }
 
+/** An image only this page can read, as an address the extension can read too. */
+async function blobAsDataUrl(src: string): Promise<string> {
+  const blob = await (await fetch(src)).blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error(t('无法读取这张图片')));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function button(className: string, title: string, content: string | SVGSVGElement, onClick: () => void): HTMLButtonElement {
   const el = document.createElement('button');
   el.className = className;
@@ -202,7 +215,13 @@ export class SelectionTranslator {
     this.surface.className = 'surface';
     this.overlay.root.appendChild(this.surface);
     this.syncListeners();
+    // Where a right-click landed: a card opened from the menu shows there.
+    window.addEventListener('contextmenu', this.onContextMenu, { capture: true, passive: true });
   }
+
+  private onContextMenu = (event: MouseEvent) => {
+    this.pointer = { x: event.clientX, y: event.clientY };
+  };
 
   updateSettings(next: EffectiveSettings) {
     this.settings = next;
@@ -213,6 +232,7 @@ export class SelectionTranslator {
   destroy() {
     this.closeAll();
     this.listen(false);
+    window.removeEventListener('contextmenu', this.onContextMenu, { capture: true });
     this.overlay.remove();
   }
 
@@ -261,6 +281,123 @@ export class SelectionTranslator {
     const text = current?.text || (fallback ? normalize(fallback) : '');
     if (!text || isBlankText(text)) return;
     this.openCard({ text, around: current?.around, rect: current?.rect ?? null, replace: current?.replace });
+  }
+
+  /** From the right-click menu on an image: the text in it, translated, in a card where it was clicked. */
+  translateImage(src: string) {
+    if (isFullscreen()) return;
+    this.hideBar();
+    this.closeCard();
+    this.snapshot = null;
+
+    const thumb = document.createElement('img');
+    thumb.className = 'thumb';
+    thumb.alt = '';
+    thumb.src = src;
+
+    const output = document.createElement('div');
+    output.className = 'output';
+
+    const language = document.createElement('select');
+    language.title = t('翻译成');
+    language.append(...LANGUAGES.map((lang) => new Option(lang.label, lang.code)));
+    language.value = this.settings.targetLang;
+
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = t('翻译图片');
+    const head = document.createElement('div');
+    head.className = 'head';
+    head.append(title, language, button('close', t('关闭^close'), icon(ICONS.close), () => this.closeCard()));
+    this.makeDraggable(head);
+
+    const body = document.createElement('div');
+    body.className = 'body';
+    body.append(thumb, output);
+
+    const engine = document.createElement('select');
+    engine.title = t('翻译服务');
+    engine.className = 'engine';
+    engine.append(...imageEngineChoices(this.settings).map(({ ref, label }) => new Option(label, ref)));
+    const chosen = this.settings.imageEngine;
+    if (![...engine.options].some((option) => option.value === chosen)) engine.append(new Option(engineLabel(this.settings, chosen), chosen));
+    engine.value = chosen;
+
+    const foot = document.createElement('div');
+    foot.className = 'foot';
+    foot.append(
+      button('copy', t('复制译文'), icon(ICONS.copy), () => {
+        if (this.translation) void copyText(this.translation, this.overlay);
+      }),
+      button('speak-output', t('朗读译文'), t('朗读译文^button'), () => {
+        if (this.translation) void this.speak(this.translation, language.value);
+      }),
+      engine,
+    );
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.append(head, body, foot);
+    this.card = card;
+    this.syncListeners();
+    this.overlay.attach();
+    this.surface.appendChild(card);
+    this.position(card, this.anchorRect(null));
+    new ResizeObserver(() => {
+      if (this.card === card) this.keepInView(card);
+    }).observe(card);
+
+    const run = () => void this.readImage(src, language.value, engine.value, output);
+    language.addEventListener('change', run);
+    engine.addEventListener('change', run);
+    output.addEventListener('click', () => {
+      if (output.querySelector('.error')) run();
+    });
+    run();
+  }
+
+  private async readImage(src: string, targetLang: string, engine: string, output: HTMLElement) {
+    if (isFullscreen()) return;
+    this.callOff();
+    const ticket = ++this.request;
+    const job = `image#${ticket}`;
+    this.sentJob = job;
+    this.translation = '';
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner';
+    output.replaceChildren(spinner);
+
+    let response: ImageResponse;
+    try {
+      // The extension cannot open an address that belongs to this page alone.
+      const image = src.startsWith('blob:') ? await blobAsDataUrl(src) : src;
+      if (ticket !== this.request) return;
+      response = (await browser.runtime.sendMessage({ type: 'translateImage', src: image, targetLang, engine, job })) as ImageResponse;
+    } catch (error) {
+      response = { ok: false, error: (error as Error).message };
+    }
+    if (this.sentJob === job) this.sentJob = null;
+    if (ticket !== this.request) return;
+    if (isFullscreen()) return this.hush();
+    if (response?.ok) {
+      const text = response.text.trim();
+      this.translation = text;
+      if (!text) {
+        output.removeAttribute('dir');
+        output.replaceChildren(Object.assign(document.createElement('div'), { className: 'none', textContent: t('图片里没有找到文字') }));
+        return;
+      }
+      output.textContent = text;
+      const language = getLanguage(targetLang);
+      output.lang = language.code;
+      output.dir = language.rtl ? 'rtl' : 'auto';
+    } else {
+      output.removeAttribute('dir');
+      const error = document.createElement('div');
+      error.className = 'error';
+      error.textContent = t('翻译失败，点击重试：{error}', { error: response?.error ?? t('未知错误') });
+      output.replaceChildren(error);
+    }
   }
 
   /** The selection, unless it lies in something we must keep out of. */

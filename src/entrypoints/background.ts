@@ -7,6 +7,7 @@ import {
   type BackgroundRequest,
   type ContentRequest,
   type FrameInit,
+  type ImageResponse,
   type ModelsResponse,
   type PageState,
   type TabState,
@@ -17,15 +18,18 @@ import {
 } from '@/lib/messages';
 import { t, type Text } from '@/lib/i18n';
 import { resolveSettings, scopedPatch } from '@/lib/rules';
-import { canonicalJson, loadSettings, onSettingsChanged, saveSettings, setSettingsWriter, stripSecrets, type ContextMenuSettings } from '@/lib/settings';
+import { canonicalJson, loadSettings, onSettingsChanged, saveSettings, setSettingsWriter, stripSecrets, type Settings } from '@/lib/settings';
+import { imageTranslationOn } from '@/lib/router';
 import { fullSettings, keepEarlierDefaults, moveSecretsOut, replaceAll, saveFromAnywhere, takeBackup } from '@/lib/settings-store';
 import { TranslationService } from '@/lib/translation-service';
 
 const MENU_TOGGLE = 'pure-translate-toggle';
 const MENU_DISPLAY = 'pure-translate-display';
 const MENU_SELECTION = 'pure-translate-selection';
+const MENU_IMAGE = 'pure-translate-image';
 // Everywhere a right-click lands on page content, frames included. 'page' never matches on a
 // selection, so a selection offers only its own item and Chrome shows it without a submenu.
+// The same goes for an image while it has an item of its own.
 const PAGE_CONTEXTS = ['page', 'link', 'image'] as const;
 const INJECTION_SETTLE_ATTEMPTS = 10;
 const INJECTION_SETTLE_MS = 100;
@@ -55,7 +59,7 @@ export default defineBackground(() => {
   // A rebuild starts from the default wording, which is why the tab in front is asked right after.
   let menuConfig = '';
   onSettingsChanged((settings) => {
-    const next = canonicalJson([settings.contextMenu, settings.uiLanguage]);
+    const next = canonicalJson([settings.contextMenu, settings.uiLanguage, imageTranslationOn(settings)]);
     if (next === menuConfig) return;
     menuConfig = next;
     void rebuildMenus().then(() => syncMenus());
@@ -67,6 +71,8 @@ export default defineBackground(() => {
     else if (info.menuItemId === MENU_DISPLAY) void switchDisplay(tab.id);
     else if (info.menuItemId === MENU_SELECTION) {
       void sendToReadyTab(tab.id, { type: 'translateSelection', text: info.selectionText ?? '' }, info.frameId);
+    } else if (info.menuItemId === MENU_IMAGE && info.srcUrl) {
+      void sendToReadyTab(tab.id, { type: 'translateImage', src: info.srcUrl }, info.frameId);
     }
   });
 
@@ -119,6 +125,17 @@ export default defineBackground(() => {
             return { ok: true, translations: known.map((value) => value ?? ''), known: known.map((value) => value !== null) };
           })
           .then(sendResponse, (error: Error) => sendResponse({ ok: false, error: error.message } satisfies TranslateResponse))
+          .finally(pending.done);
+        return true;
+      }
+      case 'translateImage': {
+        const pending = track(sender, message.job);
+        effective()
+          .then((settings) => service.translateImage(message.src, settings, { targetLang: message.targetLang, engine: message.engine }, pending.control))
+          .then(
+            (text) => sendResponse({ ok: true, text } satisfies ImageResponse),
+            (error: Error) => sendResponse({ ok: false, error: error.message } satisfies ImageResponse),
+          )
           .finally(pending.done);
         return true;
       }
@@ -398,18 +415,23 @@ async function usageOf(tabId: number): Promise<Usage> {
  * Only what is switched on goes in the menu. With one item for a context, Chrome shows it at
  * the top level; several collapse into a submenu under the extension's name.
  */
-async function buildMenus(menu: ContextMenuSettings): Promise<void> {
+async function buildMenus(settings: Settings): Promise<void> {
   await browser.contextMenus.removeAll();
-  if (menu.page) browser.contextMenus.create({ id: MENU_TOGGLE, title: t('翻译此页面'), contexts: [...PAGE_CONTEXTS] });
-  if (menu.display) browser.contextMenus.create({ id: MENU_DISPLAY, title: t('切换双语对照 / 仅显示译文'), contexts: [...PAGE_CONTEXTS] });
+  const menu = settings.contextMenu;
+  // With image translation on, an image shows only that item; the page items stay on the rest of the page.
+  const image = imageTranslationOn(settings);
+  const contexts: ['page', ...('link' | 'image')[]] = image ? ['page', 'link'] : [...PAGE_CONTEXTS];
+  if (menu.page) browser.contextMenus.create({ id: MENU_TOGGLE, title: t('翻译此页面'), contexts });
+  if (menu.display) browser.contextMenus.create({ id: MENU_DISPLAY, title: t('切换双语对照 / 仅显示译文'), contexts });
   if (menu.selection) browser.contextMenus.create({ id: MENU_SELECTION, title: t('翻译这一段'), contexts: ['selection'] });
+  if (image) browser.contextMenus.create({ id: MENU_IMAGE, title: t('翻译图片'), contexts: ['image'] });
 }
 
 let menusBuilt: Promise<void> = Promise.resolve();
 
 /** One rebuild after another, each from what is stored when its turn comes: two at once would both add their items. */
 function rebuildMenus(): Promise<void> {
-  menusBuilt = menusBuilt.then(async () => buildMenus((await loadSettings()).contextMenu)).catch(() => undefined);
+  menusBuilt = menusBuilt.then(async () => buildMenus(await loadSettings())).catch(() => undefined);
   return menusBuilt;
 }
 

@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { LANGUAGES } from '@/lib/languages';
-import { engineChoices, engineLabel, promptEngineChoices } from '@/lib/router';
+import { engineChoices, engineLabel, imageEngineChoices, promptEngineChoices } from '@/lib/router';
 import type { Settings } from '@/lib/settings';
 import { t } from '@/lib/i18n';
 
@@ -201,9 +201,9 @@ export function LanguageChips({ value, onChange }: { value: string[]; onChange: 
 }
 
 /** Picks a model or pool. An empty value means "same as the given fallback". */
-export function EngineSelect(props: { settings: Settings; value: string; id?: string; label?: string; emptyLabel?: string; promptOnly?: boolean; onChange: (value: string) => void }) {
-  const { settings, value, emptyLabel, promptOnly } = props;
-  const choices = promptOnly ? promptEngineChoices(settings) : engineChoices(settings);
+export function EngineSelect(props: { settings: Settings; value: string; id?: string; label?: string; emptyLabel?: string; promptOnly?: boolean; imageOnly?: boolean; onChange: (value: string) => void }) {
+  const { settings, value, emptyLabel, promptOnly, imageOnly } = props;
+  const choices = imageOnly ? imageEngineChoices(settings) : promptOnly ? promptEngineChoices(settings) : engineChoices(settings);
   const options: [string, string][] = choices.map(({ ref, label }) => [ref, label]);
   if (emptyLabel) options.unshift(['', emptyLabel]);
   // The default model of a provider, or something since switched off, is still the current choice.

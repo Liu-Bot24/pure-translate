@@ -9,7 +9,7 @@ import { isChatModel } from '../src/lib/providers/registry';
 import { CancelledError, redact, type ProviderCall } from '../src/lib/providers/types';
 import { RateLimiter } from '../src/lib/rate-limit';
 import { autoTranslatePatch, dropEngines, resolveSettings, scopedPatch, startsByItself, urlMatches } from '../src/lib/rules';
-import { engineChoices, HealthTracker, modelRef, resolveEngine } from '../src/lib/router';
+import { engineChoices, HealthTracker, imageEngineChoices, imageTranslationOn, modelRef, resolveEngine } from '../src/lib/router';
 import {
   createModel,
   createProvider,
@@ -427,6 +427,17 @@ describe('engine resolution', () => {
       pools: [{ id: 'p', name: 'P', strategy: 'failover', members: [] }],
     });
     expect(engineChoices(settings).map((choice) => choice.ref)).toEqual(['provider:google', 'provider:microsoft', 'model:a/m1', 'pool:p']);
+  });
+
+  it('offers image translation only while switched on with a usable model', () => {
+    expect(imageTranslationOn(DEFAULT_SETTINGS)).toBe(false);
+    expect(imageTranslationOn(withProviders([llm('a')]))).toBe(false);
+    const on = withProviders([llm('a')], { imageEngine: 'model:a/m1' });
+    expect(imageEngineChoices(on).map((choice) => choice.ref)).not.toContain('provider:google');
+    expect(imageTranslationOn(on)).toBe(true);
+    expect(imageTranslationOn({ ...on, contextMenu: { ...on.contextMenu, image: false } })).toBe(false);
+    expect(imageTranslationOn(withProviders([llm('a', { enabled: false })], { imageEngine: 'model:a/m1' }))).toBe(false);
+    expect(imageTranslationOn(withProviders([llm('a')], { imageEngine: 'model:a/gone' }))).toBe(false);
   });
 
   it('rotates and puts cooling entries last', () => {

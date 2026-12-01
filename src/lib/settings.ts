@@ -128,6 +128,7 @@ export interface ContextMenuSettings {
   page: boolean;
   selection: boolean;
   display: boolean;
+  image: boolean;
 }
 
 export interface Settings {
@@ -139,6 +140,8 @@ export interface Settings {
   pageEngine: string;
   selectionEngine: string;
   inputEngine: string;
+  /** The model that reads the text in an image. Empty until one is chosen, and image translation is offered only then. */
+  imageEngine: string;
 
   promptId: string;
   prompts: PromptConfig[];
@@ -253,6 +256,14 @@ export function isBuiltInProvider(provider: ProviderConfig): boolean {
   return provider.kind === 'google' || provider.kind === 'microsoft';
 }
 
+/**
+ * What can be sent an image to translate the text in it: the model providers. Whether a given
+ * model takes images is not something a provider says, so the user picks one that does.
+ */
+export function readsImages(provider: ProviderConfig): boolean {
+  return isLlmProvider(provider);
+}
+
 /** What can be added by hand, by the protocol the service speaks. */
 export const PROVIDER_KIND_LABELS = {
   openai: 'OpenAI 兼容',
@@ -296,6 +307,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pageEngine: FREE_POOL_ENGINE,
   selectionEngine: '',
   inputEngine: '',
+  imageEngine: '',
   promptId: 'standard',
   prompts: [],
   extraPrompt: '',
@@ -323,7 +335,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // Off until asked for: it replaces what is in the field.
   inputLang: '',
   inputShortcut: DEFAULT_INPUT_SHORTCUT,
-  contextMenu: { page: true, selection: true, display: false },
+  contextMenu: { page: true, selection: true, display: false, image: true },
   theme: 'auto',
   uiLanguage: 'auto',
 };
@@ -488,6 +500,7 @@ export function normalizeSettings(raw: unknown): Settings {
     fontScale: Number.isFinite(value.fontScale) ? Math.min(160, Math.max(60, value.fontScale as number)) : DEFAULT_SETTINGS.fontScale,
     smartContext: { ...DEFAULT_SETTINGS.smartContext, ...record(value.smartContext) },
     contextMenu: { ...DEFAULT_SETTINGS.contextMenu, ...record(value.contextMenu) },
+    imageEngine: typeof value.imageEngine === 'string' ? value.imageEngine : '',
     uiLanguage: value.uiLanguage === 'zh' || value.uiLanguage === 'en' ? value.uiLanguage : 'auto',
     inputShortcut: isShortcut(value.inputShortcut) ? value.inputShortcut : DEFAULT_INPUT_SHORTCUT,
   } as Settings;

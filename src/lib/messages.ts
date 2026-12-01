@@ -27,6 +27,8 @@ export type BackgroundRequest =
       /** Asks again about texts already counted, so what the cache answers is not counted twice. */
       recheck?: boolean;
     }
+  /** The text in an image: src is its address, or the image itself as a data: address. */
+  | { type: 'translateImage'; src: string; targetLang?: string; engine?: string; job?: string }
   /** Without read, only what is already known of the page is reported and no model is called. */
   | { type: 'prepareContext'; sample: PageSample; read: boolean; job?: string }
   /** The answers to this frame's requests of that job are not wanted: what has not been sent is not sent. */
@@ -64,6 +66,7 @@ export type BackgroundRequest =
  * errors comes with a partial one where some texts failed: their error, empty for the others.
  */
 export type TranslateResponse = { ok: true; translations: string[]; known?: boolean[]; errors?: string[] } | { ok: false; error: string };
+export type ImageResponse = { ok: true; text: string } | { ok: false; error: string };
 export type TestResponse = ({ ok: true } & EngineTestResult) | { ok: false; error: string };
 export type ModelsResponse = { ok: true; models: string[] } | { ok: false; error: string };
 export type CacheStatsResponse = CacheStats;
@@ -138,4 +141,6 @@ export type ContentRequest =
   | { type: 'reportSelection' }
   | { type: 'retryFailed' }
   /** text is what the browser reports as selected; absent for the keyboard shortcut. */
-  | { type: 'translateSelection'; text?: string };
+  | { type: 'translateSelection'; text?: string }
+  /** From the right-click menu on an image, to the frame it was clicked in. */
+  | { type: 'translateImage'; src: string };

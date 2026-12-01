@@ -1,5 +1,5 @@
 import type { ModelConfig, PoolStrategy, ProviderConfig, Settings } from './settings';
-import { isLlmProvider, poolName, providerName } from './settings';
+import { isLlmProvider, poolName, providerName, readsImages } from './settings';
 import { t } from './i18n';
 import { digest } from './prompts';
 import { ProviderError } from './providers/types';
@@ -125,6 +125,19 @@ export function engineChoices(settings: Settings): { ref: string; label: string 
   }
   for (const pool of settings.pools) choices.push({ ref: `pool:${pool.id}`, label: t('模型池：{name}', { name: poolName(pool) }) });
   return choices;
+}
+
+/** The models that can be sent an image: each one by itself, as a pool may hold others. */
+export function imageEngineChoices(settings: Settings): { ref: string; label: string }[] {
+  return engineChoices(settings).filter(({ ref }) => {
+    const target = ref.startsWith('model:') ? lookUpTarget(settings, ref) : null;
+    return !!target && readsImages(target.provider);
+  });
+}
+
+/** Image translation is offered only while it is switched on and its chosen model can still be used. */
+export function imageTranslationOn(settings: Settings): boolean {
+  return settings.contextMenu.image && imageEngineChoices(settings).some(({ ref }) => ref === settings.imageEngine);
 }
 
 /** The choices that can be given a page to read: models, and pools holding one that can be used. */

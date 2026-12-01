@@ -235,6 +235,9 @@ export default defineContentScript({
           // The shortcut reaches every frame; only the one holding the focus has the user's selection.
           if (message.text !== undefined || ownsFocus()) void translateSelection(message.text);
           return false;
+        case 'translateImage':
+          selection.translateImage(message.src);
+          return false;
       }
     };
     browser.runtime.onMessage.addListener(listener);

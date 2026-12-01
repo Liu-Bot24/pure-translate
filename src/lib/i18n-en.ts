@@ -9,6 +9,18 @@ export const EN = {
   // Language
   跟随浏览器: 'Browser default',
 
+  // Image translation
+  翻译图片: 'Translate image',
+  图片翻译: 'Image translation',
+  '选好能识别图片的模型后，右键图片会出现“翻译图片”。': 'Once a model that reads images is chosen, Translate image appears when you right-click an image.',
+  '在图片上：翻译图片': 'On an image: translate image',
+  '在浮窗里显示图中文字的译文，需先在常用设置里选好模型。': 'Shows the translated text in a card. Choose a model in General first.',
+  图片里没有找到文字: 'No text found in the image',
+  '读取图片失败：{error}': 'Could not load the image: {error}',
+  无法读取这张图片: 'This image cannot be read',
+  '这个翻译服务不能翻译图片，请在设置里换一个': 'This service cannot translate images. Choose another one in the settings.',
+  '{name} 不能翻译图片': '{name} cannot translate images',
+
   // Shared
   关闭: 'Off',
   '关闭^close': 'Close',

@@ -31,6 +31,9 @@ export function InteractionPage({ settings, update }: PageProps) {
         <Field label={t('切换显示方式')} hint={t('只在已有译文时有效。与“翻译此页面”都开启时会收进子菜单。')}>
           <Switch label={t('切换显示方式')} checked={settings.contextMenu.display} onChange={(display) => menu({ display })} />
         </Field>
+        <Field label={t('在图片上：翻译图片')} hint={t('在浮窗里显示图中文字的译文，需先在常用设置里选好模型。')}>
+          <Switch label={t('翻译图片')} checked={settings.contextMenu.image} onChange={(image) => menu({ image })} />
+        </Field>
       </Card>
 
       <Card title={t('划词浮窗')} desc={t('默认关闭。不开启也能用右键菜单翻译选中的段落。')}>

@@ -1,18 +1,21 @@
 import { ContextService, type PageSample } from './context-service';
+import { t } from './i18n';
+import { loadImage } from './image';
 import { getLanguage, type Language } from './languages';
 import { PersistentCache, type CacheStats } from './persistent-cache';
 import { stripMarkup } from './markup';
 import { digest, promptInstructions, termsIn, type PromptInput, type Term } from './prompts';
-import { chat, listModels, translateBatch } from './providers/registry';
+import { chat, listModels, translateBatch, translateImage } from './providers/registry';
 import { CancelledError, ProviderError, type CallUsage, type Gate, type ProviderCall } from './providers/types';
 import { RateLimiter } from './rate-limit';
 import { engineForScene, type EffectiveSettings } from './rules';
 import { HealthTracker, isKeyFailure, keyId, resolveEngine, targetId, type EngineTarget } from './router';
-import { isLlmProvider, type ProviderConfig, type Scene } from './settings';
+import { isLlmProvider, readsImages, type ProviderConfig, type Scene } from './settings';
 import { UsageLog, type UsageDelta, type UsageStage } from './usage-log';
 import { providerName } from './settings';
 
 const CACHE_LIMIT = 8000;
+const IMAGE_CACHE_LIMIT = 50;
 
 type Resolved = Awaited<ReturnType<TranslationService['resolve']>>;
 const MAX_ATTEMPTS = 3;
@@ -431,6 +434,32 @@ export class TranslationService {
       return this.onTarget(engineTarget, (call) => translateBatch(call, { texts: [sample], target, prompt }), { stage: 'test' });
     });
     return { text: text ?? '', ms: Math.round(performance.now() - started), servedBy };
+  }
+
+  /** Images read this session, by model, language and image, so going back to one costs nothing. */
+  private images = new Map<string, string>();
+
+  /** The text in an image, translated by the model chosen for images; empty when there is none. */
+  async translateImage(src: string, settings: EffectiveSettings, options: { targetLang?: string; engine?: string }, given: Control = {}): Promise<string> {
+    const control: Control = { ...given, stage: 'image' };
+    const target = getLanguage(options.targetLang ?? settings.targetLang);
+    const ref = options.engine || settings.imageEngine;
+    const engine = resolveEngine(settings, ref);
+    const targets = engine.targets.filter(({ provider }) => readsImages(provider));
+    if (targets.length === 0) throw new ProviderError(t('这个翻译服务不能翻译图片，请在设置里换一个'), false);
+    const key = `${engine.scope}\u0000${target.code}\u0000${digest(src)}`;
+    const known = this.images.get(key);
+    if (known !== undefined) {
+      control.meter?.reused(1);
+      return known;
+    }
+    const image = await loadImage(src, control.signal);
+    const translation = await this.onEngine(ref, targets, engine.strategy, (engineTarget) =>
+      this.onTarget(engineTarget, (call) => translateImage(call, { image, target }), control),
+    );
+    if (this.images.size >= IMAGE_CACHE_LIMIT) this.images.delete(this.images.keys().next().value!);
+    this.images.set(key, translation);
+    return translation;
   }
 
   /** Asks a provider what it offers, trying each key until one works. */

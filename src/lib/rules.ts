@@ -136,7 +136,7 @@ export function engineForScene(settings: Settings, scene: Scene): string {
 }
 
 /**
- * Every place that names an engine, with the ones that are gone taken out: the three scenes,
+ * Every place that names an engine, with the ones that are gone taken out: the scenes, images,
  * the model that reads pages, each site rule and each pool. A reference left behind would keep
  * failing, or keep using something the user believes was removed.
  */
@@ -146,6 +146,7 @@ export function dropEngines(settings: Settings, gone: (ref: string) => boolean):
     pageEngine: gone(settings.pageEngine) ? GOOGLE_ENGINE : settings.pageEngine,
     selectionEngine: gone(settings.selectionEngine) ? '' : settings.selectionEngine,
     inputEngine: gone(settings.inputEngine) ? '' : settings.inputEngine,
+    imageEngine: gone(settings.imageEngine) ? '' : settings.imageEngine,
     smartContext: gone(settings.smartContext.engine) ? { ...settings.smartContext, engine: '' } : settings.smartContext,
     rules: settings.rules.map((rule) => {
       if (!rule.overrides.pageEngine || !gone(rule.overrides.pageEngine)) return rule;

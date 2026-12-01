@@ -1,6 +1,6 @@
 import { parseHeaders } from '../settings';
-import { chatParams } from './llm';
-import { count, ProviderError, requestJson, trimUrl, type CallUsage, type ProviderCall } from './types';
+import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction } from './llm';
+import { count, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
 
 interface AnthropicUsage {
@@ -34,6 +34,19 @@ function headers(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Record<string
 }
 
 export async function chatAnthropic(call: ProviderCall, system: string, user: string): Promise<string> {
+  return sendAnthropic(call, system, user);
+}
+
+/** The text in an image, translated, from a model that takes images. */
+export async function imageAnthropic(call: ProviderCall, { image, target }: ImageRequest): Promise<string> {
+  const reply = await sendAnthropic(call, IMAGE_SYSTEM_PROMPT, [
+    { type: 'image', source: { type: 'base64', media_type: image.mime, data: image.base64 } },
+    { type: 'text', text: imageInstruction(target) },
+  ]);
+  return withoutThinking(reply);
+}
+
+async function sendAnthropic(call: ProviderCall, system: string, user: unknown): Promise<string> {
   const { temperature, topP, maxTokens, extraBody } = chatParams(call);
   const data = (await requestJson(
     `${trimUrl(call.provider.baseUrl)}/messages`,

@@ -1,6 +1,6 @@
 import { parseHeaders } from '../settings';
-import { chatParams } from './llm';
-import { count, ProviderError, requestJson, trimUrl, type CallUsage, type ProviderCall } from './types';
+import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction } from './llm';
+import { count, dataUrl, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
 
 interface OpenAiUsage {
@@ -37,6 +37,19 @@ function authHeaders(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Record<st
 }
 
 export async function chatOpenAi(call: ProviderCall, system: string, user: string): Promise<string> {
+  return sendOpenAi(call, system, user);
+}
+
+/** The text in an image, translated, from a model that takes images. */
+export async function imageOpenAi(call: ProviderCall, { image, target }: ImageRequest): Promise<string> {
+  const reply = await sendOpenAi(call, IMAGE_SYSTEM_PROMPT, [
+    { type: 'text', text: imageInstruction(target) },
+    { type: 'image_url', image_url: { url: dataUrl(image) } },
+  ]);
+  return withoutThinking(reply);
+}
+
+async function sendOpenAi(call: ProviderCall, system: string, user: unknown): Promise<string> {
   const { temperature, topP, maxTokens, reasoning, extraBody } = chatParams(call);
   const data = (await requestJson(
     chatCompletionsUrl(call.provider.baseUrl),

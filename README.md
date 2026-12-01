@@ -2,7 +2,7 @@
 
 # 纯净翻译
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.0.0) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.0.0) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.0.0) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.0.0)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.0) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.0) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.0) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.0)
 
 ![纯净翻译](assets/promotional/pure-translate-1200x510-zh.png)
 
@@ -40,6 +40,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 - **选中翻译**：选中文字按 `Alt+S`，在原位翻译所在段落。
 - **输入框翻译**：写完按 `` Alt+` ``（Mac 为 `` Option+` ``）直接换成译文，快捷键可以自定义。
 - **悬停翻译**：按住按键，指到哪段就翻译哪段。
+- **图片翻译**：右键图片，在旁边显示图中文字的译文，需要配置能识别图片的模型。
 - **划词浮窗和悬浮球**：按自己的习惯开启，随手可用。
 
 ### 阅读不打扰
@@ -56,7 +57,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 - **多种接口**：支持 OpenAI 兼容、Anthropic 兼容、DeepL 和 DeepLX。
 - **模型池**：多个模型故障切换或轮流分担。
 - **多个 API Key**：可以轮流使用，失效时自动换用其他 Key。
-- **按功能选择**：网页、划词浮窗、输入框和页面读取可以各用各的模型。
+- **按功能选择**：网页、划词浮窗、输入框、图片和页面读取可以各用各的模型。
 
 ### 译得更准
 
