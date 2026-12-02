@@ -2,6 +2,7 @@ import { parseHeaders } from '../settings';
 import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction, type ChatFunction } from './llm';
 import { count, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
+import { requestChat, streamError, type ChatReply } from './chat-request';
 
 interface AnthropicUsage {
   input_tokens?: unknown;
@@ -44,34 +45,76 @@ export async function imageAnthropic(call: ProviderCall, { image, target }: Imag
   return withoutThinking(reply);
 }
 
+type AnthropicReply = { content?: { type?: string; text?: unknown }[]; usage?: AnthropicUsage };
+type AnthropicEvent = {
+  type?: string;
+  message?: { usage?: AnthropicUsage };
+  delta?: { type?: string; text?: unknown };
+  usage?: AnthropicUsage;
+  error?: unknown;
+};
+
+/** The answer in a reply sent in one piece. */
+export function anthropicFromJson(data: unknown): ChatReply | null {
+  const reply = data as AnthropicReply | null;
+  const blocks = reply?.content;
+  if (!Array.isArray(blocks)) return null;
+  const text = blocks
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text as string)
+    .join('');
+  return { text, usage: reply?.usage };
+}
+
+/** The answer pieced together from a streamed reply: input counts come first, the output count last. */
+export function anthropicFromEvents(label: string, events: unknown[]): ChatReply | null {
+  let text = '';
+  let usage: AnthropicUsage = {};
+  let recognised = false;
+  for (const event of events as AnthropicEvent[]) {
+    if (!event || typeof event !== 'object') continue;
+    if (event.type === 'error') throw streamError(label, event.error);
+    if (event.type === 'message_start') {
+      recognised = true;
+      usage = { ...usage, ...event.message?.usage };
+    } else if (event.type === 'content_block_delta') {
+      recognised = true;
+      if (event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') text += event.delta.text;
+    } else if (event.type === 'message_delta') {
+      recognised = true;
+      usage = { ...usage, ...event.usage };
+    }
+  }
+  return recognised ? { text, usage } : null;
+}
+
 async function sendAnthropic(call: ProviderCall, system: string, user: unknown): Promise<string> {
   const { temperature, topP, maxTokens, extraBody } = chatParams(call);
-  const data = (await requestJson(
-    `${trimUrl(call.provider.baseUrl)}/messages`,
-    {
+  const label = call.provider.name;
+  const reply = await requestChat({
+    url: `${trimUrl(call.provider.baseUrl)}/messages`,
+    label,
+    timeoutSec: call.provider.timeoutSec,
+    gate: call.gate,
+    init: (stream) => ({
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers(call) },
       body: JSON.stringify({
         model: call.modelId,
         max_tokens: maxTokens ?? DEFAULT_MAX_TOKENS,
+        ...(stream ? { stream } : {}),
         system,
         messages: [{ role: 'user', content: user }],
         ...(temperature === null ? {} : { temperature }),
         ...(topP === null ? {} : { top_p: topP }),
         ...extraBody,
       }),
-    },
-    call.provider.name,
-    call.provider.timeoutSec,
-    call.gate,
-  )) as { content?: { type?: string; text?: unknown }[]; usage?: AnthropicUsage };
-  call.report?.(anthropicUsage(data?.usage));
-  const blocks = data?.content;
-  if (!Array.isArray(blocks)) throw new ProviderError(t('{name} 返回格式异常', { name: call.provider.name }), false);
-  return blocks
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text as string)
-    .join('');
+    }),
+    fromJson: anthropicFromJson,
+    fromEvents: (events) => anthropicFromEvents(label, events),
+  });
+  call.report?.(anthropicUsage(reply.usage as AnthropicUsage | undefined));
+  return reply.text;
 }
 
 export async function listAnthropicModels(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Promise<string[]> {

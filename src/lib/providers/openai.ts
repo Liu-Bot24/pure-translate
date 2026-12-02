@@ -2,6 +2,7 @@ import { parseHeaders } from '../settings';
 import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction, type ChatFunction } from './llm';
 import { count, dataUrl, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
+import { requestChat, streamError, type ChatReply } from './chat-request';
 
 interface OpenAiUsage {
   prompt_tokens?: unknown;
@@ -47,16 +48,52 @@ export async function imageOpenAi(call: ProviderCall, { image, target }: ImageRe
   return withoutThinking(reply);
 }
 
+type OpenAiReply = { choices?: { message?: { content?: unknown } }[]; usage?: OpenAiUsage };
+type OpenAiEvent = { choices?: { delta?: { content?: unknown } }[]; usage?: OpenAiUsage; error?: unknown };
+
+/** The answer in a reply sent in one piece. */
+export function openAiFromJson(data: unknown): ChatReply | null {
+  const reply = data as OpenAiReply | null;
+  const content = reply?.choices?.[0]?.message?.content;
+  return typeof content === 'string' ? { text: content, usage: reply?.usage } : null;
+}
+
+/** The answer pieced together from a streamed reply; the usage comes in the last event, when the service sends it. */
+export function openAiFromEvents(label: string, events: unknown[]): ChatReply | null {
+  let text = '';
+  let usage: OpenAiUsage | undefined;
+  let recognised = false;
+  for (const event of events as OpenAiEvent[]) {
+    if (!event || typeof event !== 'object') continue;
+    if (event.error) throw streamError(label, event.error);
+    if (Array.isArray(event.choices)) {
+      recognised = true;
+      const piece = event.choices[0]?.delta?.content;
+      if (typeof piece === 'string') text += piece;
+    }
+    if (event.usage) {
+      recognised = true;
+      usage = event.usage;
+    }
+  }
+  return recognised ? { text, usage } : null;
+}
+
 async function sendOpenAi(call: ProviderCall, system: string, user: unknown): Promise<string> {
   const { temperature, topP, maxTokens, reasoning, extraBody } = chatParams(call);
-  const data = (await requestJson(
-    chatCompletionsUrl(call.provider.baseUrl),
-    {
+  const label = call.provider.name;
+  const reply = await requestChat({
+    url: chatCompletionsUrl(call.provider.baseUrl),
+    label,
+    timeoutSec: call.provider.timeoutSec,
+    gate: call.gate,
+    init: (stream) => ({
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders(call) },
       body: JSON.stringify({
         model: call.modelId,
-        stream: false,
+        stream,
+        ...(stream ? { stream_options: { include_usage: true } } : {}),
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -67,15 +104,12 @@ async function sendOpenAi(call: ProviderCall, system: string, user: unknown): Pr
         ...(reasoning ? { reasoning_effort: reasoning } : {}),
         ...extraBody,
       }),
-    },
-    call.provider.name,
-    call.provider.timeoutSec,
-    call.gate,
-  )) as { choices?: { message?: { content?: unknown } }[]; usage?: OpenAiUsage };
-  call.report?.(openAiUsage(data?.usage));
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string') throw new ProviderError(t('{name} 返回格式异常', { name: call.provider.name }), false);
-  return content;
+    }),
+    fromJson: openAiFromJson,
+    fromEvents: (events) => openAiFromEvents(label, events),
+  });
+  call.report?.(openAiUsage(reply.usage as OpenAiUsage | undefined));
+  return reply.text;
 }
 
 export async function listOpenAiModels(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Promise<string[]> {

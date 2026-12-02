@@ -522,6 +522,7 @@ export const EN = {
   '{name} 返回 {status}': '{name} returned {status}',
   '{name} 返回 {status}：{body}': '{name} returned {status}: {body}',
   '{name} 返回了无法解析的内容': '{name} returned unreadable content',
+  '{name} 出错：{error}': '{name}: error: {error}',
   '{name} 不是大模型': '{name} is not an AI model',
   '{name} 不提供模型列表': '{name} has no model list',
   '{name} 返回格式异常': '{name} returned an unexpected format',

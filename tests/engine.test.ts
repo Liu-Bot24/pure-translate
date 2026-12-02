@@ -516,7 +516,8 @@ describe('translation routing', () => {
     const service = new TranslationService();
     const effective = resolveSettings(settings, URL_A);
     expect(await service.translate(['Hello'], effective, { scene: 'page' })).toEqual(['甲']);
-    expect(calls.map((call) => new URL(call.url).host)).toEqual(['a.test', 'b.test']);
+    // Refused when streamed, a is asked once more for its answer in one piece before b.
+    expect(calls.map((call) => new URL(call.url).host)).toEqual(['a.test', 'a.test', 'b.test']);
     calls.length = 0;
     await service.translate(['Other'], effective, { scene: 'page' });
     expect(calls.map((call) => new URL(call.url).host)).toEqual(['b.test']);
