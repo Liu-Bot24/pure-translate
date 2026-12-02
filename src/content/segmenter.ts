@@ -122,6 +122,8 @@ const TRANSPARENT = /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/;
 /** Computed displays that put an element inside its parent's lines. */
 const INLINE_LEVEL = /^(?:inline|contents|ruby|math)/;
 const FLEX_OR_GRID = /(?:flex|grid)$/;
+/** Inline-level displays that make a box of their own, the only ones a transform applies to. */
+const INLINE_BOX = /^inline-/;
 const LETTER = /\p{L}/u;
 const SEPARATORS = ['', ' ', '\n', '\n\n'] as const;
 const SPACE = 1;
@@ -188,7 +190,23 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     if (concealed) return inline ? HIDDEN_VOID : HIDDEN_WALL;
     if (tag === 'img') return inline ? AN_IMAGE : WALLED;
     if (isIcon(element, style)) return inline ? A_VOID : WALLED;
-    return { kind: inline ? INLINE : BLOCK, display, style };
+    // A translation placed beside a box that is turned over or around would not be turned with it, so the box
+    // gets its own passage and the translation goes inside. Google turns a result's title over twice this way.
+    const turned = inline && INLINE_BOX.test(display) && turns(style);
+    return { kind: inline && !turned ? INLINE : BLOCK, display, style };
+  }
+
+  /** Whether a transform shows the box mirrored or rotated, rather than only moved or resized. */
+  function turns(style: CSSStyleDeclaration): boolean {
+    if ((style.rotate && style.rotate !== 'none') || (style.scale && style.scale.includes('-'))) return true;
+    const transform = style.transform;
+    if (!transform || transform === 'none') return false;
+    try {
+      const { a, b, c, d } = new DOMMatrixReadOnly(transform);
+      return a < 0 || d < 0 || Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6;
+    } catch {
+      return false;
+    }
   }
 
   /** The font is looked at only where the content could be an icon's. */

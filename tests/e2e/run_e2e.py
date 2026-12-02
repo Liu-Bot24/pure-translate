@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ARGS = sys.argv[1:]
 EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.join(ROOT, ".output", "chrome-mv3")
-GROUPS = [a for a in ARGS if not os.path.isdir(a)] or ["ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage", "language"]  # cost revisits a page spa wants unread
+GROUPS = [a for a in ARGS if not os.path.isdir(a)] or ["ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage", "language", "turned"]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
 # paragraphs of some 400 each.
@@ -216,7 +216,18 @@ later.append(para('A folded appendix explains how the distances in this logbook 
 main.append(box, later, para('The very last line of the logbook thanks everyone who sailed on this ship.', 'last'));
 </script></body></html>"""
 
-PAGES = {"/large": LARGE_PAGE, "/usage": USAGE_PAGE, "/keys": KEYS_PAGE, "/queue": QUEUE_PAGE, "/guard": GUARD, "/read": READ, "/zh": ZH, "/frames": FRAMES, "/inner": INNER, "/feed": FEED, "/zhlong": ZH_PAGE, "/cost": COST_PAGE,
+# A search result the way Google lays it out: the whole result turned over, and its title and address turned
+# back, which puts the title below the address.
+TURNED_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Results</title><style>
+.b8lM7{display:flex} .V9tjod,.V9tjod .LC20lb,.V9tjod .ESMNde{transform:scaleY(-1)} .LC20lb{display:inline-block}
+#spun{display:inline-block;rotate:180deg} #moved{display:inline-block;transform:translateY(-1px)}</style></head><body>
+<div class="b8lM7"><span class="V9tjod"><a href="#r"><h3 class="LC20lb" id="title">The lighthouse keepers of the northern coast</h3><br>
+<div class="ESMNde"><cite>https://lighthouse.test</cite></div></a></span></div>
+<p id="snippet">Keepers lived in the tower all winter and wrote down every ship that passed in the night.</p>
+<p id="mixed">The ferry leaves at noon, <span id="spun">turned around</span> and <span id="moved">nudged up</span>, every single day.</p>
+</body></html>"""
+
+PAGES = {"/turned": TURNED_PAGE, "/large": LARGE_PAGE, "/usage": USAGE_PAGE, "/keys": KEYS_PAGE, "/queue": QUEUE_PAGE, "/guard": GUARD, "/read": READ, "/zh": ZH, "/frames": FRAMES, "/inner": INNER, "/feed": FEED, "/zhlong": ZH_PAGE, "/cost": COST_PAGE,
          "/hidden": HIDDEN_PAGE, "/bank": BANK_ALONE, "/river": BANK_PAGE}
 
 requests_log = []
@@ -1434,6 +1445,31 @@ def group_large(env):
     page.close()
 
 
+def group_turned(env):
+    print("== 翻转的元素")
+    # Turned over an odd number of times between the translation and the page: shown upside down or mirrored.
+    upside_down = """() => [...document.querySelectorAll('pt-translation')].map((el) => {
+        let turns = 0;
+        for (let n = el; n; n = n.parentElement) {
+            const style = getComputedStyle(n);
+            const m = new DOMMatrix(style.transform === 'none' ? undefined : style.transform);
+            if (m.d < 0) turns++;
+            if (style.rotate !== 'none') turns++;
+        }
+        return [el.parentElement.id || el.parentElement.localName, turns % 2 === 1];
+    })"""
+    for mode in ["bilingual", "translationOnly"]:
+        env.settings(alwaysSites=["127.0.0.1"], displayMode=mode)
+        page = env.open("/turned", 1000, 800)
+        page.wait_for_timeout(2500)
+        shown = page.evaluate(upside_down)
+        title = [flipped for parent, flipped in shown if parent == "title"]
+        check(f"翻转的元素({mode}): 谷歌结果标题的译文正着显示", title == [False], shown)
+        check(f"翻转的元素({mode}): 只是挪了位置的行内块仍和句子一起翻译",
+              page.evaluate("() => !document.querySelector('#moved pt-translation') && !!document.querySelector('#mixed > pt-translation, #mixed pt-translation')"))
+        page.close()
+
+
 def launch(playwright, profile, base, model, language="zh-CN"):
     """A browser with the extension loaded, on the given profile, and its settings page open."""
     context = playwright.chromium.launch_persistent_context(
@@ -1450,7 +1486,7 @@ def launch(playwright, profile, base, model, language="zh-CN"):
 def main():
     site, model = serve(Site), serve(Model)
     runners = {"ui": group_ui, "fullscreen": group_fullscreen, "frames": group_frames, "context": group_context, "cost": group_cost,
-               "spa": group_spa, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language}
+               "spa": group_spa, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language, "turned": group_turned}
     with sync_playwright() as p:
         env = launch(p, tempfile.mkdtemp(prefix="pt-e2e-"), f"http://127.0.0.1:{site}", model)
         context, options = env.context, env.options
