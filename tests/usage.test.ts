@@ -6,7 +6,7 @@ import { charCount } from '../src/lib/providers/types';
 import { createModel, createProvider, DEFAULT_SETTINGS, normalizeSettings, type ProviderConfig, type Settings } from '../src/lib/settings';
 import { TranslationService } from '../src/lib/translation-service';
 import { dayBefore, localDay, UsageLog, type UsageRow } from '../src/lib/usage-log';
-import { axisSteps, buildReport, compact, costOf, money, OTHER_SERIES, seriesOrder } from '../src/lib/usage-report';
+import { axisSteps, buildReport, compact, costOf, duration, money, OTHER_SERIES, seriesOrder } from '../src/lib/usage-report';
 import { PersistentCache } from '../src/lib/persistent-cache';
 import { resolveSettings } from '../src/lib/rules';
 
@@ -42,6 +42,8 @@ function row(patch: Partial<UsageRow>): UsageRow {
     output: 0,
     chars: 0,
     reused: 0,
+    latency: 0,
+    timed: 0,
     ...patch,
   };
 }
@@ -134,6 +136,31 @@ describe('usage log', () => {
     expect(rows.map((r) => [r.day, r.hour])).toEqual([['2026-11-20', 23]]);
   });
 
+  it('adds latency to hours stored before latency was kept', async () => {
+    const day = '2026-11-20';
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('pure-translate-usage', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('hours', { keyPath: 'key' }).createIndex('day', 'day');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const old = { ...row({ day, calls: 3 }), key: [day, 9, 'page', 'p', 'm1'].join('\u0000') } as Record<string, unknown>;
+    delete old.latency;
+    delete old.timed;
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('hours', 'readwrite');
+      transaction.objectStore('hours').put(old);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+    db.close();
+    expect((await new UsageLog().since(day))[0]).toMatchObject({ calls: 3, latency: 0, timed: 0 });
+    const log = new UsageLog(() => new Date(2026, 10, 20, 9, 30).getTime());
+    log.add({ stage: 'page', provider: 'p', model: 'm1', calls: 1, latency: 900, timed: 1 });
+    await log.flush();
+    expect((await new UsageLog().since(day))[0]).toMatchObject({ calls: 4, latency: 900, timed: 1 });
+  });
+
   it('steps back days across month ends', () => {
     expect(dayBefore('2026-03-01', 1)).toBe('2026-02-28');
     expect(dayBefore('2026-11-20', 0)).toBe('2026-11-20');
@@ -167,6 +194,30 @@ describe('usage of the translation service', () => {
     // The second asked nothing: the cache answered it.
     expect(rows.find((r) => r.stage === 'selection' && r.provider === '')!.reused).toBe(1);
     expect(rows.some((r) => r.stage === 'selection' && r.provider === 'p')).toBe(false);
+  });
+
+  it('times each answered request from sending to the reply, and leaves failed tries untimed', async () => {
+    let now = new Date(2026, 10, 20, 9).getTime();
+    let attempt = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        attempt++;
+        if (attempt === 1) {
+          now += 5_000;
+          return new Response('busy', { status: 503 });
+        }
+        now += 800;
+        const texts = JSON.parse(JSON.parse(init.body as string).messages[1].content) as string[];
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(texts.map((t) => `译${t}`)) } }] }), { status: 200 });
+      }),
+    );
+    const log = new UsageLog(() => now);
+    const service = new TranslationService(new PersistentCache(), log);
+    const settings = resolveSettings(withProviders([llm('p')], { pageEngine: 'model:p/m1' }), 'https://a.test/');
+    await service.translate(['Hello there'], settings, { scene: 'page' });
+    const page = (await log.since('2000-01-01')).find((r) => r.stage === 'page' && r.provider === 'p')!;
+    expect(page).toMatchObject({ calls: 2, failed: 1, latency: 800, timed: 1 });
   });
 
   it('counts a reply that was not a translation as a failed call, and a shared failure as no cache answer', async () => {
@@ -217,6 +268,27 @@ describe('usage report', () => {
     llm('p'),
     { ...createProvider({ name: 'DeepL', kind: 'deepl', baseUrl: 'https://deepl.test/v2' }), id: 'd', currency: 'CNY', charPrice: 100 },
   ]);
+
+  it('averages each model latency over the chosen days only, quickest first', () => {
+    const rows = [
+      row({ day: '2026-11-19', model: 'm1', calls: 2, latency: 4_000, timed: 2 }),
+      row({ day: '2026-11-20', model: 'm1', calls: 3, latency: 3_000, timed: 3 }),
+      row({ day: '2026-11-20', model: 'm2', calls: 2, latency: 400, timed: 2 }),
+      // Counted before latency was kept: no time, and nothing to average.
+      row({ day: '2026-11-20', provider: 'd', model: '', calls: 5 }),
+    ];
+    const order = seriesOrder(rows, settings);
+    const week = buildReport(rows, settings, '2026-11-20', 7, 'calls', order);
+    expect(week.latency.map((item) => [item.series.key, item.latency / item.timed])).toEqual([['p/m2', 200], ['p/m1', 1400]]);
+    const yesterday = buildReport(rows, settings, '2026-11-19', 1, 'calls', order);
+    expect(yesterday.latency.map((item) => [item.series.key, item.latency / item.timed])).toEqual([['p/m1', 2000]]);
+    expect(yesterday.days).toEqual(['2026-11-19']);
+    const detail = week.detail.find((line) => line.series === 'p/m1')!;
+    expect(detail).toMatchObject({ latency: 7_000, timed: 5 });
+    expect(duration(850)).toBe('850 毫秒');
+    expect(duration(1400)).toBe('1.4 秒');
+    expect(duration(12_345)).toBe('12 秒');
+  });
 
   it('estimates cost from the prices set, cache hits at their own price', () => {
     expect(costOf(row({ input: 1_000_000, cached: 500_000, output: 100_000 }), settings)).toEqual({ USD: 1 + 0.25 + 0.8 });

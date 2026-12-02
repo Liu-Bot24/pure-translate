@@ -49,6 +49,10 @@ export interface UsageRow {
   chars: number;
   /** Texts answered without a request of their own. */
   reused: number;
+  /** Milliseconds the answered requests took, from going out to the reply. */
+  latency: number;
+  /** Answered requests whose time is in `latency`. */
+  timed: number;
 }
 
 /** What one request, or one answer, adds. */
@@ -66,9 +70,11 @@ export interface UsageDelta {
   output?: number;
   chars?: number;
   reused?: number;
+  latency?: number;
+  timed?: number;
 }
 
-const COUNTS = ['calls', 'failed', 'input', 'cached', 'output', 'chars', 'reused'] as const;
+const COUNTS = ['calls', 'failed', 'input', 'cached', 'output', 'chars', 'reused', 'latency', 'timed'] as const;
 
 interface Stored extends UsageRow {
   key: string;
@@ -119,7 +125,7 @@ export class UsageLog {
     const key = keyOf(base);
     let row = this.unwritten.get(key);
     if (!row) {
-      row = { ...base, providerName: '', calls: 0, failed: 0, input: 0, cached: 0, output: 0, chars: 0, reused: 0 };
+      row = { ...base, providerName: '', calls: 0, failed: 0, input: 0, cached: 0, output: 0, chars: 0, reused: 0, latency: 0, timed: 0 };
       this.unwritten.set(key, row);
     }
     if (delta.providerName) row.providerName = delta.providerName;
@@ -161,7 +167,8 @@ export class UsageLog {
           request.onsuccess = () => {
             const stored = request.result as Stored | undefined;
             const next: Stored = stored ? { ...stored } : { ...row, key };
-            if (stored) for (const name of COUNTS) next[name] = stored[name] + row[name];
+            // Hours stored before latency was kept have no time of their own.
+            if (stored) for (const name of COUNTS) next[name] = (stored[name] ?? 0) + row[name];
             if (row.providerName) next.providerName = row.providerName;
             store.put(next);
           };
@@ -195,7 +202,7 @@ export class UsageLog {
     if (!db) return [];
     const request = db.transaction(STORE, 'readonly').objectStore(STORE).index(BY_DAY).getAll(IDBKeyRange.lowerBound(day));
     const rows = (await requestValue(request)) as Stored[];
-    return rows.map(({ key: _key, ...row }) => row);
+    return rows.map(({ key: _key, ...row }) => ({ ...row, latency: row.latency ?? 0, timed: row.timed ?? 0 }));
   }
 
   clear(): Promise<void> {

@@ -18,6 +18,9 @@ export interface Counts {
   cached: number;
   output: number;
   chars: number;
+  /** Milliseconds the answered requests took, and how many of them there were. */
+  latency: number;
+  timed: number;
 }
 
 export type Cost = Partial<Record<Currency, number>>;
@@ -51,12 +54,14 @@ export interface Report {
   /** By day, then series: the amount of the chosen metric. */
   daily: Map<string, Map<string, number>>;
   stages: { stage: UsageStage; label: string; values: Map<string, number> }[];
+  /** Each model's answered requests in the range, quickest on average first. */
+  latency: { series: Series; latency: number; timed: number }[];
   /** Calls by day and hour. */
   heat: Map<string, number[]>;
   detail: DetailRow[];
 }
 
-const NO_COUNTS: Counts = { calls: 0, failed: 0, input: 0, cached: 0, output: 0, chars: 0 };
+const NO_COUNTS: Counts = { calls: 0, failed: 0, input: 0, cached: 0, output: 0, chars: 0, latency: 0, timed: 0 };
 
 function addCounts(into: Counts, row: Counts) {
   into.calls += row.calls;
@@ -65,6 +70,20 @@ function addCounts(into: Counts, row: Counts) {
   into.cached += row.cached;
   into.output += row.output;
   into.chars += row.chars;
+  into.latency += row.latency;
+  into.timed += row.timed;
+}
+
+/** The average time an answered request took, or null when none was timed. */
+export function averageLatency(counts: Pick<Counts, 'latency' | 'timed'>): number | null {
+  return counts.timed > 0 ? counts.latency / counts.timed : null;
+}
+
+/** A time in milliseconds below a second, then in seconds. */
+export function duration(ms: number): string {
+  if (ms < 1000) return t('{n} 毫秒', { n: Math.round(ms) });
+  const seconds = ms / 1000;
+  return t('{n} 秒', { n: seconds < 10 ? seconds.toFixed(1) : Math.round(seconds) });
 }
 
 export function metricOf(counts: Counts, metric: Metric): number {
@@ -156,6 +175,7 @@ export function buildReport(rows: UsageRow[], settings: Settings, today: string,
   const stageValues = new Map<UsageStage, Map<string, number>>();
   const heat = new Map(days.map((day) => [day, new Array<number>(24).fill(0)]));
   const detail = new Map<string, DetailRow>();
+  const timing = new Map<string, { latency: number; timed: number }>();
   const active = new Set<string>();
   const labels = new Map(order.map((item) => [item.key, item.label]));
 
@@ -176,6 +196,12 @@ export function buildReport(rows: UsageRow[], settings: Settings, today: string,
     stage.set(key, (stage.get(key) ?? 0) + amount);
     const hours = heat.get(row.day)!;
     hours[row.hour] = (hours[row.hour] ?? 0) + row.calls;
+    if (row.timed > 0) {
+      const time = timing.get(key) ?? { latency: 0, timed: 0 };
+      time.latency += row.latency;
+      time.timed += row.timed;
+      timing.set(key, time);
+    }
 
     const priced = costOf(row, settings);
     if (priced) {
@@ -208,7 +234,11 @@ export function buildReport(rows: UsageRow[], settings: Settings, today: string,
     .filter((stage) => stageValues.has(stage))
     .map((stage) => ({ stage, label: t(STAGE_LABELS[stage]), values: stageValues.get(stage)! }))
     .sort((a, b) => sum(b.values) - sum(a.values));
-  return { days, totals, cost, unpricedCalls, pricedCalls, series, daily, stages, heat, detail: [...detail.values()] };
+  const latency = series
+    .filter((item) => timing.has(item.key))
+    .map((item) => ({ series: item, ...timing.get(item.key)! }))
+    .sort((a, b) => a.latency / a.timed - b.latency / b.timed);
+  return { days, totals, cost, unpricedCalls, pricedCalls, series, daily, stages, latency, heat, detail: [...detail.values()] };
 }
 
 export function sum(values: Map<string, number>): number {

@@ -4,9 +4,11 @@ import { browser } from 'wxt/browser';
 import type { UsageReportResponse } from '@/lib/messages';
 import { dayBefore, localDay, STAGE_LABELS, type UsageRow } from '@/lib/usage-log';
 import {
+  averageLatency,
   axisSteps,
   buildReport,
   compact,
+  duration,
   METRIC_LABELS,
   money,
   seriesOrder,
@@ -21,8 +23,15 @@ import { toast } from '@/ui/hooks';
 import type { PageProps } from './shared';
 import { options, t, type Text, uiLanguage, uiLocale } from '@/lib/i18n';
 
-const RANGES = ['7', '14', '30', '90'] as const;
+const RANGES = ['today', 'yesterday', '7', '14', '30', '90'] as const;
 type Range = (typeof RANGES)[number];
+const rangeLabel = (range: Range) => (range === 'today' ? t('今天') : range === 'yesterday' ? t('昨天') : t('{n} 天', { n: range }));
+/** The last day a range shows and how many days it covers. */
+function rangeSpan(range: Range, today: string): [string, number] {
+  if (range === 'today') return [today, 1];
+  if (range === 'yesterday') return [dayBefore(today, 1), 1];
+  return [today, Number(range)];
+}
 const LOADED_DAYS = 90;
 const METRICS = Object.entries(METRIC_LABELS) as [Metric, Text][];
 const HEAT_LEVELS = 6;
@@ -259,6 +268,40 @@ function StageChart({ report, metric, tip }: { report: Report; metric: Metric; t
   );
 }
 
+function LatencyChart({ report, tip }: { report: Report; tip: TipApi }) {
+  const max = Math.max(...report.latency.map((item) => item.latency / item.timed), 0);
+  return (
+    <div class="usage-latency" role="table" aria-label={t('各模型的平均延迟')}>
+      {report.latency.map(({ series, latency, timed }) => {
+        const average = latency / timed;
+        const show = (event: MouseEvent) =>
+          tip.show(
+            event,
+            <>
+              <div class="usage-tip-head">
+                <span class="truncate">{series.label}</span>
+                <span>{duration(average)}</span>
+              </div>
+              <div>{t('{n} 次成功请求', { n: full(timed) })}</div>
+            </>,
+          );
+        return (
+          <div key={series.key} class="usage-latency-row" role="row" onMouseMove={show} onMouseLeave={tip.hide}>
+            <span class="usage-latency-name" role="cell">
+              <Swatch series={series} />
+              <span class="truncate">{series.label}</span>
+            </span>
+            <span class="usage-latency-track" role="cell">
+              <span class="usage-latency-bar" style={{ width: `calc((100% - 72px) * ${max > 0 ? average / max : 0})`, background: color(series) }} />
+              <span class="usage-latency-value">{duration(average)}</span>
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function Heatmap({ report, tip }: { report: Report; tip: TipApi }) {
   const max = Math.max(...[...report.heat.values()].flat(), 0);
   const dense = report.days.length > 31;
@@ -291,7 +334,7 @@ function Heatmap({ report, tip }: { report: Report; tip: TipApi }) {
   );
 }
 
-type SortKey = 'stage' | 'label' | 'provider' | 'calls' | 'success' | 'input' | 'output' | 'chars' | 'cost';
+type SortKey = 'stage' | 'label' | 'provider' | 'calls' | 'success' | 'latency' | 'input' | 'output' | 'chars' | 'cost';
 
 const COLUMNS: { key: SortKey; label: Text; numeric?: boolean }[] = [
   { key: 'stage', label: '用途' },
@@ -299,6 +342,7 @@ const COLUMNS: { key: SortKey; label: Text; numeric?: boolean }[] = [
   { key: 'provider', label: '提供商' },
   { key: 'calls', label: '调用', numeric: true },
   { key: 'success', label: '成功', numeric: true },
+  { key: 'latency', label: '平均延迟', numeric: true },
   { key: 'input', label: '输入 Token', numeric: true },
   { key: 'output', label: '输出 Token', numeric: true },
   { key: 'chars', label: '字符', numeric: true },
@@ -314,6 +358,9 @@ function sortValue(row: DetailRow, key: SortKey): number | string {
       return row[key];
     case 'success':
       return row.calls > 0 ? (row.calls - row.failed) / row.calls : 0;
+    case 'latency':
+      // Rows with nothing timed sort below every timed one, whichever way.
+      return averageLatency(row) ?? -1;
     case 'cost':
       return Object.values(row.cost).reduce((total, amount) => total + amount, 0);
     default:
@@ -356,6 +403,7 @@ function DetailTable({ rows }: { rows: DetailRow[] }) {
               <td>{row.provider}</td>
               <td class="num">{full(row.calls)}</td>
               <td class="num">{percent(row.calls - row.failed, row.calls)}</td>
+              <td class="num">{row.timed ? duration(row.latency / row.timed) : '—'}</td>
               <td class="num">{row.input ? full(row.input) : '—'}</td>
               <td class="num">{row.output ? full(row.output) : '—'}</td>
               <td class="num">{row.chars ? full(row.chars) : '—'}</td>
@@ -412,10 +460,11 @@ export function UsagePage({ settings }: PageProps) {
   const order = useMemo(() => (rows ? seriesOrder(rows, settings) : []), [rows, settings]);
   const hasTokens = useMemo(() => !!rows?.some((row) => row.input + row.output > 0), [rows]);
   const shownMetric: Metric = metric ?? (hasTokens ? 'tokens' : 'calls');
-  const report = useMemo(
-    () => (rows ? buildReport(rows, settings, today, Number(range), shownMetric, order) : null),
-    [rows, settings, today, range, shownMetric, order],
-  );
+  const report = useMemo(() => {
+    if (!rows) return null;
+    const [last, count] = rangeSpan(range, today);
+    return buildReport(rows, settings, last, count, shownMetric, order);
+  }, [rows, settings, today, range, shownMetric, order]);
 
   const head = (
     <PageHead title={t('用量统计')} desc={t('记录翻译、读页面和测试的用量，不记网页内容和地址。费用按当前单价估算。')} />
@@ -430,7 +479,7 @@ export function UsagePage({ settings }: PageProps) {
     <>
       {head}
       <div class="usage-bar">
-        <Segmented<Range> value={range} options={RANGES.map((days) => [days, t('{n} 天', { n: days })] as const)} onChange={setRange} />
+        <Segmented<Range> value={range} options={RANGES.map((item) => [item, rangeLabel(item)] as const)} onChange={setRange} />
         <span class="grow" />
         <button type="button" class="btn" onClick={() => void load()}>{t('刷新')}</button>
         <button type="button" id="clearUsage" class="btn danger" onClick={() => void clear()}>{t('清空统计')}</button>
@@ -472,6 +521,10 @@ export function UsagePage({ settings }: PageProps) {
             ) : (
               <div class="empty">{t('这段时间没有{metric}记录。', { metric: metricInline(shownMetric) })}</div>
             )}
+          </Card>
+
+          <Card title={t('各模型的平均延迟')} desc={t('成功请求从发出到收到回复的平均用时')}>
+            {report.latency.length > 0 ? <LatencyChart report={report} tip={tip} /> : <div class="empty">{t('这段时间还没有延迟记录。')}</div>}
           </Card>
 
           <Card title={t('各时段的调用')} desc={t('每格一小时，颜色表示调用次数')}>

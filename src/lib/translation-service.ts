@@ -160,7 +160,7 @@ export class TranslationService {
             sentAt = at;
             try {
               const answer = await send();
-              log({ calls: 1, at });
+              log({ calls: 1, at, latency: this.usage.now() - at, timed: 1 });
               return answer;
             } catch (error) {
               log({ calls: 1, failed: 1, at });

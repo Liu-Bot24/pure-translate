@@ -390,6 +390,15 @@ export const EN = {
 
   // Usage
   '{n} 天': '{n} days',
+  今天: 'Today',
+  昨天: 'Yesterday',
+  各模型的平均延迟: 'Average latency by model',
+  成功请求从发出到收到回复的平均用时: 'Average time from sending a request to its reply, successful requests only',
+  '这段时间还没有延迟记录。': 'No latency recorded in this period.',
+  平均延迟: 'Avg latency',
+  '{n} 毫秒': '{n} ms',
+  '{n} 秒': '{n} s',
+  '{n} 次成功请求': '{n} successful {n:request|requests}',
   调用: 'Calls',
   Token: 'Tokens',
   字符: 'Characters',
