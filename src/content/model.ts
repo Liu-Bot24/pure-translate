@@ -1,7 +1,5 @@
 /** Custom tag for injected translations: page CSS aimed at div/span/p never matches it. */
 export const TRANSLATION_TAG = 'pt-translation';
-/** What stands in a translation that is still on its way. */
-export const WAITING_TAG = 'pt-spinner';
 /** Marks source that translation-only display collapses with CSS alone. */
 export const HIDE_ATTRIBUTE = 'data-pt-only';
 export const STYLE_ELEMENT_ID = 'pure-translate-style';

@@ -1,5 +1,5 @@
 import { parseHeaders } from '../settings';
-import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction } from './llm';
+import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction, type ChatFunction } from './llm';
 import { count, dataUrl, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
 
@@ -36,9 +36,7 @@ function authHeaders(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Record<st
   };
 }
 
-export async function chatOpenAi(call: ProviderCall, system: string, user: string): Promise<string> {
-  return sendOpenAi(call, system, user);
-}
+export const chatOpenAi: ChatFunction = sendOpenAi;
 
 /** The text in an image, translated, from a model that takes images. */
 export async function imageOpenAi(call: ProviderCall, { image, target }: ImageRequest): Promise<string> {

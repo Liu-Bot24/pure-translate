@@ -125,12 +125,12 @@ export class TranslationService {
     return limiter;
   }
 
-  private remember(key: string, value: string) {
-    if (this.cache.size >= CACHE_LIMIT) {
+  private remember(cache: Map<string, string>, key: string, value: string) {
+    if (cache.size >= CACHE_LIMIT) {
       // Map keeps insertion order, so the first key is the oldest.
-      this.cache.delete(this.cache.keys().next().value!);
+      cache.delete(cache.keys().next().value!);
     }
-    this.cache.set(key, value);
+    cache.set(key, value);
   }
 
   /**
@@ -275,8 +275,8 @@ export class TranslationService {
     const elsewhere: [string, Promise<string>][] = [];
     for (const text of missing) {
       // Answered by another request while the store was being read.
-      const answered = this.cache.get(keyOf(text));
-      const running = this.inflight.get(keyOf(text));
+      const answered = resolved.cache.get(keyOf(text));
+      const running = resolved.inflight.get(keyOf(text));
       if (answered !== undefined) found.set(text, answered);
       else if (running) elsewhere.push([text, running]);
       else own.push(text);
@@ -306,7 +306,7 @@ export class TranslationService {
 
   /** Asks the engine for texts nobody is fetching yet, in request-sized batches. */
   private async fetch(texts: string[], resolved: Resolved, failures: Map<string, Error>, control: Control): Promise<void> {
-    const { target, ref, engine, base, termsOf, keyOf, found, keep } = resolved;
+    const { target, ref, engine, base, termsOf, keyOf, found, keep, cache, inflight } = resolved;
     await Promise.all(
       chunkTexts(texts, engine.maxChars, engine.maxItems).map(async (batch) => {
         const batchTexts = batch.map((index) => texts[index]!);
@@ -315,9 +315,9 @@ export class TranslationService {
         for (const text of batchTexts) {
           const key = keyOf(text);
           const answer = new Promise<string>((resolve, reject) => answers.set(text, { resolve, reject }));
-          this.inflight.set(key, answer);
+          inflight.set(key, answer);
           const settle = () => {
-            if (this.inflight.get(key) === answer) this.inflight.delete(key);
+            if (inflight.get(key) === answer) inflight.delete(key);
           };
           // Nobody may be waiting; a failure is reported through the batch, not as a stray rejection.
           answer.then(settle, settle);
@@ -326,34 +326,38 @@ export class TranslationService {
         const terms = new Map<string, Term>();
         for (const text of batchTexts) for (const term of termsOf(text)) if (!terms.has(term.source.toLowerCase())) terms.set(term.source.toLowerCase(), term);
         const prompt: PromptInput = { ...base, pageTerms: [...terms.values()] };
-        let translated: string[];
+        const fresh: [string, string][] = [];
+        const keepAnswer = (text: string, value: string) => {
+          found.set(text, value);
+          const key = keyOf(text);
+          this.remember(cache, key, value);
+          answers.get(text)!.resolve(value);
+          if (value.trim()) fresh.push([key, value]);
+        };
         try {
-          translated = await this.onEngine(ref, engine.targets, engine.strategy, (engineTarget) =>
-            this.onTarget(engineTarget, (call) => translateBatch(call, { texts: batchTexts, target, prompt }), control),
+          await this.onEngine(ref, engine.targets, engine.strategy, (engineTarget) =>
+            this.onTarget(engineTarget, async (call) => {
+              const missing = batchTexts.filter((text) => !found.has(text));
+              const values = await translateBatch(call, { texts: missing, target, prompt, onPartial: keepAnswer });
+              missing.forEach((text, i) => keepAnswer(text, values[i]!));
+            }, control),
           );
         } catch (error) {
           for (const text of batchTexts) {
+            if (found.has(text)) continue;
             answers.get(text)!.reject(error);
             failures.set(text, error as Error);
           }
-          return;
         }
-        const fresh: [string, string][] = [];
-        batchTexts.forEach((text, i) => {
-          const value = translated[i]!;
-          found.set(text, value);
-          this.remember(keyOf(text), value);
-          answers.get(text)!.resolve(value);
-          // An empty result is likely a provider hiccup; do not keep it across sessions.
-          if (value.trim()) fresh.push([keyOf(text), value]);
-        });
-        if (keep) void this.store.putMany(fresh);
+        if (keep && cache === this.cache) void this.store.putMany(fresh);
       }),
     );
   }
 
   /** Works out how each text is known to the cache and which of them it already holds. */
   private async resolve(texts: string[], settings: EffectiveSettings, options: TranslateOptions) {
+    // Requests begun before a clear can finish for their callers, using their retired maps.
+    const { cache, inflight } = this;
     const target = getLanguage(options.targetLang ?? settings.targetLang);
     const ref = options.engine || engineForScene(settings, options.scene);
     const engine = resolveEngine(settings, ref);
@@ -383,7 +387,7 @@ export class TranslationService {
 
     const found = new Map<string, string>();
     for (const text of texts) {
-      const cached = this.cache.get(keyOf(text));
+      const cached = cache.get(keyOf(text));
       if (cached !== undefined) found.set(text, cached);
     }
     const unseen = [...new Set(texts.filter((text) => !found.has(text)))];
@@ -392,12 +396,12 @@ export class TranslationService {
       const value = stored[i];
       if (value === undefined) return;
       found.set(text, value);
-      this.remember(keyOf(text), value);
+      this.remember(cache, keyOf(text), value);
     });
     const missing = unseen.filter((text) => !found.has(text));
     // A site may ask for nothing of it to be written to disk; the cache is still read.
     const keep = !settings.noCache;
-    return { target, ref, engine, base, termsOf, keyOf, found, missing, keep };
+    return { target, ref, engine, base, termsOf, keyOf, found, missing, keep, cache, inflight };
   }
 
   /** Texts answered without a request of their own: for the page's count and the usage log. */
@@ -412,7 +416,9 @@ export class TranslationService {
   }
 
   async clearCache(): Promise<void> {
-    this.cache.clear();
+    this.cache = new Map();
+    this.inflight = new Map();
+    this.images = new Map();
     this.contexts.clear();
     await this.store.clear();
   }
@@ -441,24 +447,28 @@ export class TranslationService {
 
   /** The text in an image, translated by the model chosen for images; empty when there is none. */
   async translateImage(src: string, settings: EffectiveSettings, options: { targetLang?: string; engine?: string }, given: Control = {}): Promise<string> {
+    const images = this.images;
     const control: Control = { ...given, stage: 'image' };
     const target = getLanguage(options.targetLang ?? settings.targetLang);
     const ref = options.engine || settings.imageEngine;
     const engine = resolveEngine(settings, ref);
     const targets = engine.targets.filter(({ provider }) => readsImages(provider));
     if (targets.length === 0) throw new ProviderError(t('这个翻译服务不能翻译图片，请在设置里换一个'), false);
-    const key = `${engine.scope}\u0000${target.code}\u0000${digest(src)}`;
-    const known = this.images.get(key);
+    // An HTTP address can serve different pixels. A data URL already identifies its bytes.
+    const loaded = src.startsWith('data:') ? null : await loadImage(src, control.signal);
+    const identity = loaded ? loaded.mime + ',' + loaded.base64 : src;
+    const key = `${engine.scope}\u0000${target.code}\u0000${digest(identity)}`;
+    const known = images.get(key);
     if (known !== undefined) {
       control.meter?.reused(1);
       return known;
     }
-    const image = await loadImage(src, control.signal);
+    const image = loaded ?? await loadImage(src, control.signal);
     const translation = await this.onEngine(ref, targets, engine.strategy, (engineTarget) =>
       this.onTarget(engineTarget, (call) => translateImage(call, { image, target }), control),
     );
-    if (this.images.size >= IMAGE_CACHE_LIMIT) this.images.delete(this.images.keys().next().value!);
-    this.images.set(key, translation);
+    if (images.size >= IMAGE_CACHE_LIMIT) images.delete(images.keys().next().value!);
+    images.set(key, translation);
     return translation;
   }
 

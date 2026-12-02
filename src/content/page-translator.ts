@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { textNodesIn } from './selection-range';
 import { pageAddress } from '@/lib/context-service';
 import { getLanguage } from '@/lib/languages';
 import { stripMarkup } from '@/lib/markup';
@@ -82,20 +83,6 @@ interface ParagraphTarget {
 
 function isShown(target: ParagraphTarget): boolean {
   return !!target.item?.output.element;
-}
-
-/** Text a selection actually covers: triple-click ends at offset 0 of the next paragraph. */
-function textNodesIn(range: Range): Text[] {
-  const root = range.commonAncestorContainer;
-  if (root instanceof Text) return [root];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
-    const untouched = (node === range.endContainer && range.endOffset === 0) || (node === range.startContainer && range.startOffset === node.length);
-    if (node.data.trim() && !untouched && range.intersectsNode(node)) nodes.push(node);
-  }
-  return nodes;
 }
 
 /** The page as a model should read it before translating. */
@@ -453,6 +440,16 @@ export class PageTranslator {
       language: this.language,
       fullscreen: isFullscreen(),
     };
+  }
+
+  /** Completed outputs still in this document, including ones inside its shadow trees. */
+  countShown(): number {
+    let count = 0;
+    for (const { output } of this.allItems()) {
+      const node = output.element;
+      if (node?.isConnected && !node.querySelector('pt-spinner, pt-error')) count++;
+    }
+    return count;
   }
 
   setLanguage(language: string) {

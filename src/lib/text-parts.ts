@@ -1,11 +1,11 @@
-import { LANGUAGES } from './languages';
+import { languageForLocale } from './languages';
 
 /**
  * Splits text at its line breaks so each paragraph is translated on its own: a long
  * selection then fits provider limits, and repeated lines hit the cache.
  */
 export function splitLines(text: string): { parts: string[]; lines: string[] } {
-  const parts = text.split(/(\n+)/);
+  const parts = text.split(/([\r\n]+)/);
   const lines = [...new Set(parts.filter((part, i) => i % 2 === 0 && /\p{L}/u.test(part)))];
   return { parts, lines };
 }
@@ -21,9 +21,8 @@ export function alternateLanguage(target: string, preferred: readonly string[] =
   if (target.split('-')[0] !== 'en') return 'en';
   // From English it goes into the first other language the reader's browser asks for; with none, it stays English.
   for (const wanted of preferred) {
-    const [base, ...rest] = wanted.toLowerCase().split('-');
-    if (base === 'zh') return rest.some((part) => ['tw', 'hk', 'mo', 'hant'].includes(part)) ? 'zh-TW' : 'zh-CN';
-    if (base !== 'en' && LANGUAGES.some(({ code }) => code === base)) return base!;
+    const language = languageForLocale(wanted);
+    if (language !== 'en') return language;
   }
   return target;
 }

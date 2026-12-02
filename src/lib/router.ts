@@ -31,10 +31,6 @@ export function modelRef(providerId: string, modelId: string): string {
   return `model:${providerId}/${modelId}`;
 }
 
-function needsModel(provider: ProviderConfig): boolean {
-  return isLlmProvider(provider);
-}
-
 /**
  * The model a provider uses when none is named: its default unless that one is switched off,
  * else its first enabled one. A model that is switched off is never used.
@@ -66,7 +62,7 @@ function isSwitchedOff({ provider, model }: EngineTarget): boolean {
 function resolveTarget(settings: Settings, ref: string): EngineTarget | null {
   const target = lookUpTarget(settings, ref);
   if (!target || isSwitchedOff(target)) return null;
-  if (needsModel(target.provider) && !target.modelId) return null;
+  if (isLlmProvider(target.provider) && !target.modelId) return null;
   return target;
 }
 
@@ -115,7 +111,7 @@ export function engineChoices(settings: Settings): { ref: string; label: string 
   const choices: { ref: string; label: string }[] = [];
   for (const provider of settings.providers) {
     if (!provider.enabled) continue;
-    if (!needsModel(provider)) {
+    if (!isLlmProvider(provider)) {
       choices.push({ ref: `provider:${provider.id}`, label: providerName(provider) });
       continue;
     }

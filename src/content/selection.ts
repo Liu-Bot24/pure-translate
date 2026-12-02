@@ -7,7 +7,7 @@ import { engineForScene, type EffectiveSettings } from '@/lib/rules';
 import { hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
 import { alternateLanguage, joinLines, splitLines } from '@/lib/text-parts';
 import { TRANSLATION_TAG } from './model';
-import { createOverlay, icon, ICONS, isFullscreen, type Overlay } from './overlay';
+import { createOverlay, deepActiveElement, icon, ICONS, isFullscreen, type Overlay } from './overlay';
 import { createPlayerBoundary, type PlayerBoundary } from './player-boundary';
 
 const CSS = `
@@ -53,12 +53,6 @@ interface Snapshot {
   replace?: (translation: string) => void;
 }
 
-function deepActiveElement(): Element | null {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return active;
-}
-
 function activeSelection(): Selection | null {
   const host = deepActiveElement()?.getRootNode();
   const inShadow = host instanceof ShadowRoot ? (host as ShadowRoot & { getSelection?(): Selection | null }).getSelection?.() : null;
@@ -87,11 +81,14 @@ function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement): Snap
   if (field instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(field.type)) return null;
   const { selectionStart: start, selectionEnd: end } = field;
   if (start === null || end === null || start === end) return null;
+  const source = field.value;
   return {
-    text: normalize(field.value.slice(start, end)),
+    text: normalize(source.slice(start, end)),
     rect: field.getBoundingClientRect(),
-    replace: (translation) => {
+    replace: field.readOnly || field.disabled ? undefined : (translation) => {
+      if (!field.isConnected || field.readOnly || field.disabled || field.value !== source) return;
       field.focus();
+      if (deepActiveElement() !== field) return;
       field.setSelectionRange(start, end);
       if (document.execCommand('insertText', false, translation)) return;
       field.setRangeText(translation, start, end, 'end');
@@ -112,8 +109,9 @@ function readSelection(): Snapshot | null {
   const last = rects[rects.length - 1];
   const anchor = selection.anchorNode;
   const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement;
-  const editable = anchorElement instanceof HTMLElement && anchorElement.isContentEditable;
+  const editor = active instanceof HTMLElement && active.isContentEditable ? active : null;
   const saved = range.cloneRange();
+  const original = saved.toString();
   const text = normalize(selectedText(selection, range));
   const paragraph = anchorElement?.closest(PARAGRAPH_SELECTOR);
   const around = normalize(paragraph?.textContent ?? '').slice(0, MAX_AROUND_CHARS);
@@ -121,8 +119,12 @@ function readSelection(): Snapshot | null {
     text,
     around: around.length > text.length ? around : undefined,
     rect: last && last.width + last.height > 0 ? last : null,
-    replace: editable
+    replace: editor && editor.contains(saved.commonAncestorContainer)
       ? (translation) => {
+          if (!editor.isConnected || !editor.isContentEditable ||
+              !editor.contains(saved.commonAncestorContainer) || saved.toString() !== original) return;
+          editor.focus();
+          if (deepActiveElement() !== editor) return;
           const live = activeSelection();
           live?.removeAllRanges();
           live?.addRange(saved);
@@ -130,6 +132,21 @@ function readSelection(): Snapshot | null {
         }
       : undefined,
   };
+}
+
+function showTranslation(output: HTMLElement, value: string, target: string) {
+  output.textContent = value;
+  const language = getLanguage(target);
+  output.lang = language.code;
+  output.dir = language.rtl ? 'rtl' : 'auto';
+}
+
+function showFailure(output: HTMLElement, message: string | undefined) {
+  output.removeAttribute('dir');
+  const error = document.createElement('div');
+  error.className = 'error';
+  error.textContent = t('翻译失败，点击重试：{error}', { error: message ?? t('未知错误') });
+  output.replaceChildren(error);
 }
 
 function isBlankText(text: string): boolean {
@@ -199,7 +216,6 @@ export class SelectionTranslator {
   private surface = document.createElement('div');
   private bar: HTMLElement | null = null;
   private card: HTMLElement | null = null;
-  private snapshot: Snapshot | null = null;
   private pointer = { x: 0, y: 0 };
   private request = 0;
   /** The request whose answer the card is waiting for, so it can be called off when the card moves on. */
@@ -288,72 +304,14 @@ export class SelectionTranslator {
     if (isFullscreen()) return;
     this.hideBar();
     this.closeCard();
-    this.snapshot = null;
 
     const thumb = document.createElement('img');
     thumb.className = 'thumb';
     thumb.alt = '';
     thumb.src = src;
 
-    const output = document.createElement('div');
-    output.className = 'output';
-
-    const language = document.createElement('select');
-    language.title = t('翻译成');
-    language.append(...LANGUAGES.map((lang) => new Option(lang.label, lang.code)));
-    language.value = this.settings.targetLang;
-
-    const title = document.createElement('span');
-    title.className = 'title';
-    title.textContent = t('翻译图片');
-    const head = document.createElement('div');
-    head.className = 'head';
-    head.append(title, language, button('close', t('关闭^close'), icon(ICONS.close), () => this.closeCard()));
-    this.makeDraggable(head);
-
-    const body = document.createElement('div');
-    body.className = 'body';
-    body.append(thumb, output);
-
-    const engine = document.createElement('select');
-    engine.title = t('翻译服务');
-    engine.className = 'engine';
-    engine.append(...imageEngineChoices(this.settings).map(({ ref, label }) => new Option(label, ref)));
-    const chosen = this.settings.imageEngine;
-    if (![...engine.options].some((option) => option.value === chosen)) engine.append(new Option(engineLabel(this.settings, chosen), chosen));
-    engine.value = chosen;
-
-    const foot = document.createElement('div');
-    foot.className = 'foot';
-    foot.append(
-      button('copy', t('复制译文'), icon(ICONS.copy), () => {
-        if (this.translation) void copyText(this.translation, this.overlay);
-      }),
-      button('speak-output', t('朗读译文'), t('朗读译文^button'), () => {
-        if (this.translation) void this.speak(this.translation, language.value);
-      }),
-      engine,
-    );
-
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.append(head, body, foot);
-    this.card = card;
-    this.syncListeners();
-    this.overlay.attach();
-    this.surface.appendChild(card);
-    this.position(card, this.anchorRect(null));
-    new ResizeObserver(() => {
-      if (this.card === card) this.keepInView(card);
-    }).observe(card);
-
-    const run = () => void this.readImage(src, language.value, engine.value, output);
-    language.addEventListener('change', run);
-    engine.addEventListener('change', run);
-    output.addEventListener('click', () => {
-      if (output.querySelector('.error')) run();
-    });
-    run();
+    const card = this.mountCard(thumb, null, (language, engine, output) => this.readImage(src, language, engine, output));
+    card.run();
   }
 
   private async readImage(src: string, targetLang: string, engine: string, output: HTMLElement) {
@@ -387,16 +345,9 @@ export class SelectionTranslator {
         output.replaceChildren(Object.assign(document.createElement('div'), { className: 'none', textContent: t('图片里没有找到文字') }));
         return;
       }
-      output.textContent = text;
-      const language = getLanguage(targetLang);
-      output.lang = language.code;
-      output.dir = language.rtl ? 'rtl' : 'auto';
+      showTranslation(output, text, targetLang);
     } else {
-      output.removeAttribute('dir');
-      const error = document.createElement('div');
-      error.className = 'error';
-      error.textContent = t('翻译失败，点击重试：{error}', { error: response?.error ?? t('未知错误') });
-      output.replaceChildren(error);
+      showFailure(output, response?.error);
     }
   }
 
@@ -489,7 +440,6 @@ export class SelectionTranslator {
 
   private showBar(snapshot: Snapshot) {
     this.hideBar();
-    this.snapshot = snapshot;
     const bar = document.createElement('div');
     bar.className = 'bar';
     bar.append(
@@ -533,22 +483,8 @@ export class SelectionTranslator {
     }
   }
 
-  /** auto: opened by the selection itself rather than asked for. */
-  private async openCard(snapshot: Snapshot, auto = false) {
-    if (isFullscreen()) return;
-    this.hideBar();
-    this.closeCard();
-    this.snapshot = snapshot;
-    const ticket = this.request;
-    // The page the text was taken from, before anything here waits.
-    const address = location.href;
-
-    const source = document.createElement('div');
-    source.className = 'source';
-    source.textContent = snapshot.text;
-    source.title = t('展开或收起原文');
-    source.addEventListener('click', () => source.classList.toggle('open'));
-
+  private mountCard(source: HTMLElement, snapshot: Snapshot | null,
+    translate: (language: string, engine: string, output: HTMLElement) => Promise<void>) {
     const output = document.createElement('div');
     output.className = 'output';
 
@@ -556,9 +492,11 @@ export class SelectionTranslator {
     language.title = t('翻译成');
     language.append(...LANGUAGES.map((lang) => new Option(lang.label, lang.code)));
 
+    if (!snapshot) language.value = this.settings.targetLang;
+
     const title = document.createElement('span');
     title.className = 'title';
-    title.textContent = t('翻译^action');
+    title.textContent = snapshot ? t('翻译^action') : t('翻译图片');
     const head = document.createElement('div');
     head.className = 'head';
     head.append(title, language, button('close', t('关闭^close'), icon(ICONS.close), () => this.closeCard()));
@@ -570,8 +508,8 @@ export class SelectionTranslator {
 
     const foot = document.createElement('div');
     foot.className = 'foot';
+    if (snapshot) foot.append(button('speak-source', t('朗读原文'), icon(ICONS.speak), () => void this.speak(snapshot.text)));
     foot.append(
-      button('speak-source', t('朗读原文'), icon(ICONS.speak), () => void this.speak(snapshot.text)),
       button('copy', t('复制译文'), icon(ICONS.copy), () => {
         if (this.translation) void copyText(this.translation, this.overlay);
       }),
@@ -582,13 +520,14 @@ export class SelectionTranslator {
     const engine = document.createElement('select');
     engine.title = t('翻译服务');
     engine.className = 'engine';
-    engine.append(...engineChoices(this.settings).map(({ ref, label }) => new Option(label, ref)));
-    const chosen = engineForScene(this.settings, 'selection');
+    const choices = snapshot ? engineChoices(this.settings) : imageEngineChoices(this.settings);
+    engine.append(...choices.map(({ ref, label }) => new Option(label, ref)));
+    const chosen = snapshot ? engineForScene(this.settings, 'selection') : this.settings.imageEngine;
     // A service still chosen but switched off is shown as such, not as an empty picker.
     if (![...engine.options].some((option) => option.value === chosen)) engine.append(new Option(engineLabel(this.settings, chosen), chosen));
     engine.value = chosen;
     foot.append(engine);
-    if (snapshot.replace) {
+    if (snapshot?.replace) {
       foot.append(
         button('replace', t('用译文替换选中的文字'), t('替换'), () => {
           if (!this.translation || isFullscreen()) return;
@@ -611,12 +550,33 @@ export class SelectionTranslator {
       if (this.card === card) this.keepInView(card);
     }).observe(card);
 
-    const run = () => void this.translate(snapshot, language.value, engine.value, output);
+    const run = () => void translate(language.value, engine.value, output);
     language.addEventListener('change', run);
     engine.addEventListener('change', run);
     output.addEventListener('click', () => {
       if (output.querySelector('.error')) run();
     });
+
+    return { card, language, output, run };
+  }
+
+  /** auto: opened by the selection itself rather than asked for. */
+  private async openCard(snapshot: Snapshot, auto = false) {
+    if (isFullscreen()) return;
+    this.hideBar();
+    this.closeCard();
+    const ticket = this.request;
+    // The page the text was taken from, before anything here waits.
+    const address = location.href;
+
+    const source = document.createElement('div');
+    source.className = 'source';
+    source.textContent = snapshot.text;
+    source.title = t('展开或收起原文');
+    source.addEventListener('click', () => source.classList.toggle('open'));
+
+    const { card, language, output, run } = this.mountCard(source, snapshot, (lang, engine, element) =>
+      this.translate(snapshot, lang, engine, element));
 
     const target = this.settings.targetLang;
     const flip = await inLanguage(snapshot.text, target);
@@ -670,16 +630,9 @@ export class SelectionTranslator {
     if (response?.ok) {
       const translated = joinLines(parts, lines, response.translations);
       this.translation = translated;
-      output.textContent = sameText(translated, text) ? t('{text}（与原文相同）', { text: translated }) : translated;
-      const language = getLanguage(targetLang);
-      output.lang = language.code;
-      output.dir = language.rtl ? 'rtl' : 'auto';
+      showTranslation(output, sameText(translated, text) ? t('{text}（与原文相同）', { text: translated }) : translated, targetLang);
     } else {
-      output.removeAttribute('dir');
-      const error = document.createElement('div');
-      error.className = 'error';
-      error.textContent = t('翻译失败，点击重试：{error}', { error: response?.error ?? t('未知错误') });
-      output.replaceChildren(error);
+      showFailure(output, response?.error);
     }
   }
 

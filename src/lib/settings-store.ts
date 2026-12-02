@@ -71,9 +71,8 @@ async function store(next: Settings, nextSecrets: Map<string, ProviderSecret> | 
 }
 
 /** The settings with credentials, as the background uses them for requests. */
-export async function fullSettings(): Promise<Settings> {
-  await writing;
-  return withSecrets(await readStoredSettings(), await currentSecrets());
+export function fullSettings(): Promise<Settings> {
+  return inTurn(async () => withSecrets(await readStoredSettings(), await currentSecrets()));
 }
 
 /**
@@ -135,9 +134,10 @@ export function replaceAll(raw: unknown): Promise<Settings> {
  */
 export function takeBackup(includeKeys: boolean): Promise<Partial<Settings>> {
   return inTurn(async () => {
-    const full = withSecrets(await readStoredSettings(), await currentSecrets());
+    const stored = await readStoredRecord();
+    const full = withSecrets(normalizeSettings(stored), await currentSecrets());
     const { targetLang, ...rest } = exportSettings(full, includeKeys);
-    return (await readStoredRecord()).targetLang === undefined ? rest : { ...rest, targetLang };
+    return stored.targetLang === undefined ? rest : { ...rest, targetLang };
   });
 }
 

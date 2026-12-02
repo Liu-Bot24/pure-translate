@@ -1,3 +1,5 @@
+import { done, openDatabase, requestValue } from './idb';
+
 /**
  * Translations kept in IndexedDB, so they survive the service worker going to sleep and
  * browser restarts. When it holds more than the limit, the oldest writes are evicted.
@@ -25,13 +27,6 @@ export interface CacheStats {
   contexts: number;
 }
 
-function done(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error);
-  });
-}
-
 export class PersistentCache {
   private db: Promise<IDBDatabase | null> | null = null;
   private writes = 0;
@@ -45,27 +40,13 @@ export class PersistentCache {
   ) {}
 
   private open(): Promise<IDBDatabase | null> {
-    this.db ??= new Promise((resolve) => {
-      let request: IDBOpenDBRequest;
-      try {
-        request = indexedDB.open(DB_NAME, DB_VERSION);
-      } catch (error) {
-        console.warn('[纯净翻译] 无法打开翻译缓存', error);
-        resolve(null);
-        return;
+    this.db ??= openDatabase(DB_NAME, DB_VERSION, (db) => {
+      for (const name of [STORE, CONTEXTS]) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'key' }).createIndex(BY_TIME, 'at');
       }
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        for (const name of [STORE, CONTEXTS]) {
-          if (db.objectStoreNames.contains(name)) continue;
-          db.createObjectStore(name, { keyPath: 'key' }).createIndex(BY_TIME, 'at');
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => {
-        console.warn('[纯净翻译] 无法打开翻译缓存', request.error);
-        resolve(null);
-      };
+    }).catch((error) => {
+      console.warn('[纯净翻译] 无法打开翻译缓存', error);
+      return null;
     });
     return this.db;
   }
@@ -75,16 +56,7 @@ export class PersistentCache {
     if (!db || keys.length === 0) return keys.map(() => undefined);
     try {
       const store = db.transaction(STORE, 'readonly').objectStore(STORE);
-      return await Promise.all(
-        keys.map(
-          (key) =>
-            new Promise<string | undefined>((resolve, reject) => {
-              const request = store.get(key);
-              request.onsuccess = () => resolve((request.result as Entry | undefined)?.value);
-              request.onerror = () => reject(request.error);
-            }),
-        ),
-      );
+      return await Promise.all(keys.map(async (key) => ((await requestValue(store.get(key))) as Entry | undefined)?.value));
     } catch (error) {
       console.warn('[纯净翻译] 读取翻译缓存失败', error);
       return keys.map(() => undefined);
@@ -119,10 +91,7 @@ export class PersistentCache {
     if (!db) return undefined;
     try {
       const request = db.transaction(CONTEXTS, 'readonly').objectStore(CONTEXTS).get(key);
-      return await new Promise((resolve, reject) => {
-        request.onsuccess = () => resolve((request.result as Entry | undefined)?.value);
-        request.onerror = () => reject(request.error);
-      });
+      return ((await requestValue(request)) as Entry | undefined)?.value;
     } catch (error) {
       console.warn('[纯净翻译] 读取上下文缓存失败', error);
       return undefined;

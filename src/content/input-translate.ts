@@ -4,7 +4,7 @@ import type { TranslateResponse } from '@/lib/messages';
 import type { EffectiveSettings } from '@/lib/rules';
 import { pressedShortcut, shortcutProblem } from '@/lib/shortcut';
 import { joinLines, splitLines } from '@/lib/text-parts';
-import { createOverlay, isFullscreen } from './overlay';
+import { createOverlay, deepActiveElement, isFullscreen } from './overlay';
 
 const CSS = `
 .toast{position:fixed;display:flex;align-items:center;gap:6px;max-width:320px;padding:6px 12px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);font-size:13px;}
@@ -54,6 +54,8 @@ function editableTarget(element: HTMLElement): Target | null {
     element,
     read: () => range.toString(),
     write: (translation) => {
+      if (!element.contains(range.commonAncestorContainer) || !selection.isCollapsed ||
+          !selection.focusNode || !range.isPointInRange(selection.focusNode, selection.focusOffset)) return;
       selection.removeAllRanges();
       selection.addRange(range);
       document.execCommand('insertText', false, translation);
@@ -63,8 +65,7 @@ function editableTarget(element: HTMLElement): Target | null {
 
 /** The text field or editable area the caret is in, if what is in it may be rewritten. */
 function focusedEditable(): HTMLElement | null {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  const active = deepActiveElement();
   if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(active.type))) {
     return active.readOnly || active.disabled ? null : active;
   }
@@ -126,7 +127,7 @@ export class InputTranslator {
     // Outside a text field the key is the page's, as if this were not here.
     if (!element) return;
     const target = isFullscreen() ? null : targetIn(element);
-    const text = target?.read().trim() ?? '';
+    const text = target?.read() ?? '';
     if (!target || !/\p{L}/u.test(text)) return leaveToPage(event);
     // Taken: the page does not act on it as well.
     event.preventDefault();
@@ -138,7 +139,8 @@ export class InputTranslator {
   private async translate(target: Target, text: string) {
     this.busy = true;
     this.showToast(target.element, t('翻译中…'), false);
-    const { parts, lines } = splitLines(text);
+    const source = text.trim();
+    const { parts, lines } = splitLines(source);
     let response: TranslateResponse;
     try {
       response = (await browser.runtime.sendMessage({
@@ -157,11 +159,11 @@ export class InputTranslator {
     }
     this.hideToast();
     // The text changed while waiting: the user's newer words win. So does a fullscreen entered meanwhile.
-    if (target.read().trim() !== text || isFullscreen()) return;
+    if (!this.listening || focusedEditable() !== target.element || target.read() !== text || isFullscreen()) return;
     const translation = joinLines(parts, lines, response.translations);
     // Already in that language: rewriting the very same words would only move the caret and add an undo step.
-    if (translation.trim() === text) return;
-    target.write(translation);
+    if (translation.trim() === source) return;
+    target.write(text.replace(source, () => translation));
   }
 
   private showToast(anchor: HTMLElement, text: string, isError: boolean) {

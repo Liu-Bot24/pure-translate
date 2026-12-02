@@ -188,6 +188,10 @@ export default defineBackground(() => {
           () => sendResponse(undefined),
         );
         return true;
+      case 'getFullSettings':
+        if (!trusted) return false;
+        fullSettings().then(sendResponse, () => sendResponse(undefined));
+        return true;
       case 'replaceSettings':
         // A backup or the defaults: from the settings page only.
         if (!trusted) return false;
@@ -202,7 +206,7 @@ export default defineBackground(() => {
         popupState(message.tabId).then(sendResponse);
         return true;
       case 'setTabState':
-        setTabState(message.tabId, message.active)
+        sendToReadyTab(message.tabId, { type: 'setState', active: message.active })
           .then(() => popupState(message.tabId))
           .then(sendResponse);
         return true;
@@ -493,9 +497,7 @@ async function frameTranslations(tabId: number): Promise<number> {
   try {
     const results = await browser.scripting.executeScript({
       target: { tabId, allFrames: true },
-      // Our own tags, spelled out: this runs in the page's frames, on its own. One that still
-      // shows the waiting mark or an error is not a translation yet.
-      func: () => [...document.querySelectorAll('pt-translation')].filter((el) => !el.querySelector('pt-spinner, pt-error')).length,
+      func: () => window.__pureTranslateContext?.countTranslations() ?? 0,
     });
     return results.reduce((sum, { frameId, result }) => sum + (frameId === 0 ? 0 : Number(result) || 0), 0);
   } catch {
@@ -581,15 +583,9 @@ async function sendToReadyTab(tabId: number, message: ContentRequest, frameId?: 
   }
 }
 
-async function setTabState(tabId: number, active: boolean): Promise<TabState> {
-  if (!(await ensureContentScript(tabId))) return { ...IDLE_PAGE_STATE, available: false };
-  await sendToReadyTab(tabId, { type: 'setState', active });
-  return getTabState(tabId);
-}
-
 async function toggleTab(tabId: number): Promise<void> {
   const state = await getTabState(tabId);
-  if (state.available) await setTabState(tabId, !state.active);
+  if (state.available) await sendToReadyTab(tabId, { type: 'setState', active: !state.active });
 }
 
 /**

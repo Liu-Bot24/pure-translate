@@ -20,7 +20,7 @@ const FULLSCREEN_RECHECK_MS = 3000;
 declare global {
   interface Window {
     /** Set while a live copy of this script runs here; an orphan from a reload reads as invalid. */
-    __pureTranslateContext?: { isValid: boolean };
+    __pureTranslateContext?: { readonly isValid: boolean; countTranslations(): number };
   }
 }
 
@@ -33,7 +33,8 @@ export default defineContentScript({
   async main(ctx) {
     // The background may inject this script into tabs opened before install; never run twice.
     if (window.__pureTranslateContext?.isValid) return;
-    window.__pureTranslateContext = ctx;
+    const live = { get isValid() { return ctx.isValid; }, countTranslations: () => 0 };
+    window.__pureTranslateContext = live;
 
     const isTop = window === window.top;
     // sendMessage throws outright, not just rejects, once the extension has been reloaded.
@@ -94,6 +95,7 @@ export default defineContentScript({
       },
       guard,
     );
+    if (!isTop) live.countTranslations = () => translator.countShown();
     const selection = new SelectionTranslator(settings, guard);
     const input = new InputTranslator(settings);
     const hotkey = new ParagraphHotkey(settings, translator);
@@ -280,7 +282,7 @@ export default defineContentScript({
       input.destroy();
       hotkey.destroy();
       floating?.destroy();
-      if (window.__pureTranslateContext === ctx) window.__pureTranslateContext = undefined;
+      if (window.__pureTranslateContext === live) window.__pureTranslateContext = undefined;
       try {
         browser.runtime.onMessage.removeListener(listener);
         stopWatchingSettings();

@@ -48,6 +48,25 @@ export interface TranslateRequest {
   texts: string[];
   target: Language;
   prompt: PromptInput;
+  /** Keep a finished subrequest if one of its siblings fails. */
+  onPartial?: (source: string, translation: string) => void;
+}
+
+export async function translateParts(
+  groups: string[][], translate: (group: string[]) => Promise<string[]>, onPartial: TranslateRequest['onPartial'],
+): Promise<string[]> {
+  const results = await Promise.allSettled(groups.map(translate));
+  const failure = results.find((result) => result.status === 'rejected');
+  const translations: string[] = [];
+  results.forEach((result, i) => {
+    if (result.status !== 'fulfilled') return;
+    result.value.forEach((value, j) => {
+      if (failure) onPartial?.(groups[i]![j]!, value);
+      else translations.push(value);
+    });
+  });
+  if (failure) throw failure.reason;
+  return translations;
 }
 
 /** An image ready to send: its bytes in base64 and their type. */

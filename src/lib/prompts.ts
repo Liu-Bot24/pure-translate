@@ -163,7 +163,8 @@ export function buildSystemPrompt(input: PromptInput, target: Language, texts: s
   return sections.join('\n\n');
 }
 
-const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+const WORD_BEFORE = /[\p{L}\p{N}]$/u;
+const WORD_AFTER = /^[\p{L}\p{N}]/u;
 
 /** The terms that occur in a text read without its formatting placeholders, one for a word; ASCII terms match whole words only. */
 export function termsIn(terms: Term[], text: string): Term[] {
@@ -172,14 +173,15 @@ export function termsIn(terms: Term[], text: string): Term[] {
   return terms.filter((term) => {
     const needle = term.source.trim().toLowerCase();
     if (!needle || seen.has(needle)) return false;
+    const isAscii = /^[\x00-\x7f]+$/.test(needle);
     let from = 0;
     for (;;) {
       const index = haystack.indexOf(needle, from);
       if (index === -1) return false;
-      const before = haystack[index - 1];
-      const after = haystack[index + needle.length];
-      const isAscii = /^[\x00-\x7f]+$/.test(needle);
-      const bounded = !isAscii || ((!before || !WORD_CHAR_RE.test(before)) && (!after || !WORD_CHAR_RE.test(after)));
+      // One Unicode letter can occupy two UTF-16 code units.
+      const end = index + needle.length;
+      const bounded = !isAscii || (!WORD_BEFORE.test(haystack.slice(Math.max(0, index - 2), index)) &&
+                                   !WORD_AFTER.test(haystack.slice(end, end + 2)));
       if (bounded) {
         seen.add(needle);
         return true;

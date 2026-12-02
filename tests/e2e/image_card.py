@@ -1,0 +1,52 @@
+"""Exercise image-only controls, target selection, model selection, retries and the empty result in Chromium."""
+import json
+import sys
+from local_browser import local_browser
+from run_e2e import Model
+
+
+class ImageModel(Model):
+    replies = []
+    calls = []
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        parts = request["messages"][1]["content"]
+        assert any(x.get("type") == "image_url" for x in parts)
+        self.calls.append(request["model"])
+        reply = self.replies.pop(0)
+        self.send_response(400 if reply is None else 200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"choices": [{"message": {"content": reply}}]}).encode())
+
+
+def check(env):
+    providers = env.settings_dict()["providers"]
+    providers[0]["models"].append({**providers[0]["models"][0], "id": "m2"})
+    env.settings(providers=providers, imageEngine="model:mock/m1", targetLang="en")
+    page = env.open("/read")
+    src = page.evaluate("document.createElement('canvas').toDataURL()")
+    ImageModel.replies[:] = ["hello", "", None, "مرحبا"]
+    env.worker.evaluate("""([src,tab]) => chrome.contextMenus.onClicked.dispatch(
+        {menuItemId:'pure-translate-image',srcUrl:src,frameId:0},tab)""", [src, env.tab(page)])
+    output = page.locator(".card .output")
+    output.get_by_text("hello", exact=True).wait_for()
+    assert page.locator(".card .thumb").get_attribute("src") == src
+    assert page.locator(".card .speak-source,.card .replace").count() == 0
+    assert page.locator(".card .copy,.card .speak-output").count() == 2
+    page.locator(".card .engine").select_option("model:mock/m2")
+    output.locator(".none").wait_for()
+    page.locator(".card .head select").select_option("ar")
+    output.locator(".error").click()
+    output.get_by_text("مرحبا", exact=True).wait_for()
+    assert output.get_attribute("dir") == "rtl"
+    assert ImageModel.calls == ["m1", "m2", "m2", "m2"]
+    page.locator(".card .close").click()
+    assert page.locator(".card").count() == 0
+    print("image card controls, model/target changes, empty reply, retry and close passed")
+
+
+if __name__ == "__main__":
+    with local_browser(sys.argv[1] if len(sys.argv) > 1 else ".output/chrome-mv3", ImageModel) as env:
+        check(env)

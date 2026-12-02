@@ -482,20 +482,27 @@ export function normalizeSettings(raw: unknown): Settings {
     ...FREE_PROVIDERS.map((free) => stored.find((p) => p.id === free.id) ?? free),
     ...stored.filter((p) => !isBuiltInProvider(p)),
   ];
-  const list = <T>(key: keyof Settings): T[] => (Array.isArray(value[key]) ? (value[key] as T[]) : (DEFAULT_SETTINGS[key] as T[]));
+  const strings = (list: unknown): string[] => Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
+  const pools = Array.isArray(value.pools) ? value.pools.flatMap((raw): PoolConfig[] => {
+    const pool = record(raw);
+    if (typeof pool.id !== 'string' || !pool.id) return [];
+    return [{ id: pool.id, name: typeof pool.name === 'string' ? pool.name : pool.id,
+      strategy: pool.strategy === 'roundRobin' ? 'roundRobin' : 'failover', members: strings(pool.members) }];
+  }) : DEFAULT_SETTINGS.pools;
+  const prompts = Array.isArray(value.prompts) ? value.prompts.filter((raw): raw is PromptConfig => {
+    const p = record(raw);
+    return typeof p.id === 'string' && typeof p.name === 'string' && typeof p.instructions === 'string';
+  }) : DEFAULT_SETTINGS.prompts;
   return {
     ...DEFAULT_SETTINGS,
     ...value,
     version: SETTINGS_VERSION,
     providers,
-    pools: list<PoolConfig>('pools'),
-    prompts: list<PromptConfig>('prompts'),
-    alwaysSites: list<string>('alwaysSites'),
-    neverSites: list<string>('neverSites'),
-    floatingHiddenSites: list<string>('floatingHiddenSites'),
-    autoLangs: list<string>('autoLangs'),
-    skipLangs: list<string>('skipLangs'),
-    rules: list<unknown>('rules').map(normalizeRule),
+    pools, prompts,
+    alwaysSites: strings(value.alwaysSites), neverSites: strings(value.neverSites),
+    floatingHiddenSites: strings(value.floatingHiddenSites),
+    autoLangs: strings(value.autoLangs), skipLangs: strings(value.skipLangs),
+    rules: Array.isArray(value.rules) ? value.rules.map(normalizeRule) : DEFAULT_SETTINGS.rules,
     // The options offer this much; a backup may name anything.
     fontScale: Number.isFinite(value.fontScale) ? Math.min(160, Math.max(60, value.fontScale as number)) : DEFAULT_SETTINGS.fontScale,
     smartContext: { ...DEFAULT_SETTINGS.smartContext, ...record(value.smartContext) },

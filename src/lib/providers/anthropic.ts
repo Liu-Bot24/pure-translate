@@ -1,5 +1,5 @@
 import { parseHeaders } from '../settings';
-import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction } from './llm';
+import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction, type ChatFunction } from './llm';
 import { count, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
 
@@ -33,9 +33,7 @@ function headers(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Record<string
   };
 }
 
-export async function chatAnthropic(call: ProviderCall, system: string, user: string): Promise<string> {
-  return sendAnthropic(call, system, user);
-}
+export const chatAnthropic: ChatFunction = sendAnthropic;
 
 /** The text in an image, translated, from a model that takes images. */
 export async function imageAnthropic(call: ProviderCall, { image, target }: ImageRequest): Promise<string> {

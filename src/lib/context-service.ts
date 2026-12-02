@@ -108,6 +108,7 @@ export class ContextService {
    * is for the moment a paragraph is about to go to a model, not for when a page is opened.
    */
   async prepare(sample: PageSample, settings: EffectiveSettings, read = true, control: Control = {}): Promise<ContextResult> {
+    const pending = this.pending;
     const options = settings.smartContext;
     if (!options.enabled) return { status: 'off' };
     const ref = options.engine || settings.pageEngine;
@@ -126,20 +127,22 @@ export class ContextService {
     const address = /^https?:/.test(sample.url) ? pageAddress(sample.url) : '';
     const key = digest([address, fingerprint(sample.text), settings.targetLang, scope].join('\u0000'));
     const known = await this.get(key);
+    if (pending !== this.pending) return { status: 'unread' };
     if (known) return { status: 'ready', key, summary: known.summary };
     const failure = this.failures.get(key);
     if (failure && failure.failedUntil > this.now()) return { status: 'failed', error: inWords(failure.error) };
     if (!read) return { status: 'unread' };
 
-    let running = this.pending.get(key);
+    let running = pending.get(key);
     if (!running) {
-      running = this.read(key, sample, settings, ref, control).finally(() => this.pending.delete(key));
-      this.pending.set(key, running);
+      running = this.read(key, sample, settings, ref, control).finally(() => pending.delete(key));
+      pending.set(key, running);
     }
     return running;
   }
 
   private async read(key: string, sample: PageSample, settings: EffectiveSettings, ref: string, control: Control): Promise<ContextResult> {
+    const pending = this.pending;
     const target = getLanguage(settings.targetLang);
     const user = [
       `Title: ${sample.title}`,
@@ -166,6 +169,7 @@ export class ContextService {
       : control;
     try {
       const reply = await this.complete(settings, ref, readingPrompt(target.english), user, counted);
+      if (pending !== this.pending) return { status: 'unread' };
       const notes = parseNotes(reply);
       if (!notes) return this.fail(key, FORMAT_ERROR, FORMAT_FAILURE_MS, settings.noCache);
       this.memory.set(key, notes);
@@ -175,7 +179,7 @@ export class ContextService {
       return { status: 'ready', key, summary: notes.summary };
     } catch (error) {
       // Nobody waits for this reading any more; it was never sent, so nothing failed.
-      if (error instanceof CancelledError) return { status: 'unread' };
+      if (pending !== this.pending || error instanceof CancelledError) return { status: 'unread' };
       return this.fail(key, (error as Error).message, REQUEST_FAILURE_MS, settings.noCache);
     }
   }
@@ -190,9 +194,11 @@ export class ContextService {
   }
 
   async get(key: string): Promise<PageNotes | null> {
+    const pending = this.pending;
     const known = this.memory.get(key);
     if (known) return known;
     const stored = await this.store.getContext(key);
+    if (pending !== this.pending) return null;
     // While the store was being read, a reading may have finished: what it left is newer.
     const fresher = this.memory.get(key);
     if (fresher) return fresher;
@@ -208,6 +214,7 @@ export class ContextService {
   }
 
   clear() {
+    this.pending = new Map();
     this.memory.clear();
     this.failures.clear();
   }

@@ -42,6 +42,7 @@ export type BackgroundRequest =
   /** Every settings write goes through the background; the answer is the settings after it. */
   | { type: 'saveSettings'; patch: Partial<Settings>; withSecrets?: boolean }
   | { type: 'replaceSettings'; settings: unknown }
+  | { type: 'getFullSettings' }
   | { type: 'takeBackup'; includeKeys: boolean }
   | { type: 'stateChanged'; state: PageState }
   /** Whether the current selection already shows a translation. */

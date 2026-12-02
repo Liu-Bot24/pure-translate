@@ -1,7 +1,7 @@
 import type { Language } from '../languages';
 import { buildSystemPrompt } from '../prompts';
 import { parseJsonObject } from '../settings';
-import { ProviderError, type ProviderCall, type TranslateRequest } from './types';
+import { ProviderError, translateParts, type ProviderCall, type TranslateRequest } from './types';
 import { t } from '../i18n';
 
 export type ChatFunction = (call: ProviderCall, system: string, user: string) => Promise<string>;
@@ -65,11 +65,8 @@ async function requestItems(chat: ChatFunction, call: ProviderCall, request: Tra
   }
   // Item count drifted: bisect so one confusing item does not cost a request per item.
   const middle = Math.ceil(texts.length / 2);
-  const [left, right] = await Promise.all([
-    requestItems(chat, call, { ...request, texts: texts.slice(0, middle) }, reminder),
-    requestItems(chat, call, { ...request, texts: texts.slice(middle) }, reminder),
-  ]);
-  return [...left, ...right];
+  return translateParts([texts.slice(0, middle), texts.slice(middle)],
+    (part) => requestItems(chat, call, { ...request, texts: part }, reminder), request.onPartial);
 }
 
 const TAG_REMINDER = '\n\nAn earlier attempt dropped some <g> tags from these items. Every <g> tag must be in the translation.';
@@ -85,7 +82,7 @@ export async function translateWithChat(chat: ChatFunction, call: ProviderCall, 
   const lost = texts.flatMap((text, index) => (keepsGroups(text, result[index]!) ? [] : [index]));
   if (lost.length === 0) return result;
   try {
-    const second = await requestItems(chat, call, { ...request, texts: lost.map((index) => texts[index]!) }, TAG_REMINDER);
+    const second = await requestItems(chat, call, { ...request, texts: lost.map((index) => texts[index]!), onPartial: undefined }, TAG_REMINDER);
     lost.forEach((index, position) => {
       if (keepsGroups(texts[index]!, second[position]!)) result[index] = second[position]!;
     });

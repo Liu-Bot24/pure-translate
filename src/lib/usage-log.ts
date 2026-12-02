@@ -3,6 +3,7 @@
  * came from and which model answered it. Only counts are kept, never text or addresses, in a
  * database of their own that clearing the translation cache leaves alone.
  */
+import { done, openDatabase, requestValue } from './idb';
 import { t, type Text } from './i18n';
 import type { Scene } from './settings';
 
@@ -89,13 +90,6 @@ function keyOf(row: Pick<UsageRow, 'day' | 'hour' | 'stage' | 'provider' | 'mode
   return [row.day, row.hour, row.stage, row.provider, row.model].join('\u0000');
 }
 
-function done(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error);
-  });
-}
-
 export class UsageLog {
   private db: Promise<IDBDatabase | null> | null = null;
   private unwritten = new Map<string, UsageRow>();
@@ -107,21 +101,9 @@ export class UsageLog {
   constructor(readonly now: () => number = Date.now) {}
 
   private open(): Promise<IDBDatabase | null> {
-    this.db ??= new Promise((resolve) => {
-      let request: IDBOpenDBRequest;
-      try {
-        request = indexedDB.open(DB_NAME, DB_VERSION);
-      } catch {
-        resolve(null);
-        return;
-      }
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' }).createIndex(BY_DAY, 'day');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-    });
+    this.db ??= openDatabase(DB_NAME, DB_VERSION, (db) => {
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' }).createIndex(BY_DAY, 'day');
+    }).catch(() => null);
     // Not opened this time, it is tried again on the next write rather than never.
     const opening = this.db;
     void opening.then((db) => {
@@ -146,12 +128,12 @@ export class UsageLog {
   }
 
   /** Puts counts that could not be written back in line for the next write. */
-  private requeue(rows: UsageRow[]) {
+  private requeue(rows: Iterable<UsageRow>, pending: Map<string, UsageRow>) {
     for (const row of rows) {
       const key = keyOf(row);
-      const waiting = this.unwritten.get(key);
+      const waiting = pending.get(key);
       if (!waiting) {
-        this.unwritten.set(key, row);
+        pending.set(key, row);
         continue;
       }
       for (const name of COUNTS) waiting[name] += row[name];
@@ -163,8 +145,9 @@ export class UsageLog {
   flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    const rows = [...this.unwritten.values()];
-    this.unwritten.clear();
+    const pending = this.unwritten;
+    const rows = [...pending.values()];
+    pending.clear();
     if (rows.length === 0) return this.writing;
     this.writing = this.writing
       .then(async () => {
@@ -199,8 +182,8 @@ export class UsageLog {
       .catch((error) => {
         console.warn('[纯净翻译] 写入用量统计失败', error);
         // Kept for the next try: a count that was paid for is not dropped on one failed write.
-        this.requeue(rows);
-        this.timer ??= setTimeout(() => void this.flush(), RETRY_MS);
+        this.requeue(rows, pending);
+        if (pending === this.unwritten) this.timer ??= setTimeout(() => void this.flush(), RETRY_MS);
       });
     return this.writing;
   }
@@ -211,20 +194,26 @@ export class UsageLog {
     const db = await this.open();
     if (!db) return [];
     const request = db.transaction(STORE, 'readonly').objectStore(STORE).index(BY_DAY).getAll(IDBKeyRange.lowerBound(day));
-    const rows = await new Promise<Stored[]>((resolve, reject) => {
-      request.onsuccess = () => resolve(request.result as Stored[]);
-      request.onerror = () => reject(request.error);
-    });
+    const rows = (await requestValue(request)) as Stored[];
     return rows.map(({ key: _key, ...row }) => row);
   }
 
-  async clear(): Promise<void> {
-    this.unwritten.clear();
-    await this.writing;
-    const db = await this.open();
-    if (!db) return;
-    const transaction = db.transaction(STORE, 'readwrite');
-    transaction.objectStore(STORE).clear();
-    await done(transaction);
+  clear(): Promise<void> {
+    const previous = this.unwritten;
+    const next = new Map<string, UsageRow>();
+    this.unwritten = next;
+    const clearing = this.writing.then(async () => {
+      const db = await this.open();
+      if (!db) throw new Error(t('无法打开用量统计'));
+      const transaction = db.transaction(STORE, 'readwrite');
+      transaction.objectStore(STORE).clear();
+      await done(transaction);
+    });
+    // A failed old write requeues into its own map. Keep it only if this clear also failed.
+    this.writing = clearing.catch(() => {
+      this.requeue(previous.values(), next);
+      if (next === this.unwritten && next.size) this.timer ??= setTimeout(() => void this.flush(), RETRY_MS);
+    });
+    return clearing;
   }
 }

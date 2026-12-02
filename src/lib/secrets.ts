@@ -1,3 +1,5 @@
+import { done, openDatabase, requestValue } from './idb';
+
 /**
  * API keys and custom request headers, kept apart from the settings. The settings are read by
  * the script running in every web page; these live in the extension's own database, which only
@@ -14,13 +16,8 @@ export interface ProviderSecret {
 }
 
 function open(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE, { keyPath: 'id' });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+  return openDatabase(DB_NAME, DB_VERSION, (db) => {
+    if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
   });
 }
 
@@ -28,10 +25,7 @@ export async function readSecrets(): Promise<Map<string, ProviderSecret>> {
   const db = await open();
   try {
     const request = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
-    const all = await new Promise<ProviderSecret[]>((resolve, reject) => {
-      request.onsuccess = () => resolve(request.result as ProviderSecret[]);
-      request.onerror = () => reject(request.error);
-    });
+    const all = (await requestValue(request)) as ProviderSecret[];
     return new Map(all.map((secret) => [secret.id, secret]));
   } finally {
     db.close();
@@ -46,10 +40,7 @@ export async function writeSecrets(secrets: Map<string, ProviderSecret>): Promis
     const store = transaction.objectStore(STORE);
     store.clear();
     for (const secret of secrets.values()) if (secret.apiKeys.length > 0 || secret.headers) store.put(secret);
-    await new Promise<void>((resolve, reject) => {
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = transaction.onabort = () => reject(transaction.error);
-    });
+    await done(transaction);
   } finally {
     db.close();
   }

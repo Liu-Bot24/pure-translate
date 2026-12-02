@@ -1,13 +1,14 @@
 import { browser } from 'wxt/browser';
-import { readSecrets } from './secrets';
-import { noteSettingsChange, readStoredSettings, SECRETS_STAMP_KEY, SETTINGS_STORAGE_KEY, withSecrets, type Settings } from './settings';
+import { noteSettingsChange, SECRETS_STAMP_KEY, SETTINGS_STORAGE_KEY, type Settings } from './settings';
 
 /**
  * The settings with credentials, for the extension's own pages. Kept out of settings.ts, which
  * the script in every web page loads: there the database would be the web page's own.
  */
 export async function loadFullSettings(): Promise<Settings> {
-  return withSecrets(await readStoredSettings(), await readSecrets());
+  const settings: Settings | undefined = await browser.runtime.sendMessage({ type: 'getFullSettings' });
+  if (!settings) throw new Error('Settings unavailable');
+  return settings;
 }
 
 /** Calls back with the settings and credentials whenever either changes. */
