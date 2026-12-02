@@ -314,6 +314,19 @@ describe('prompts', () => {
     expect(prompt).not.toContain('Background');
   });
 
+  it('leaves out a title that repeats a text being translated, and keeps one that explains a short label', () => {
+    const post = 'I’m guessing some internal  infra system limitations';
+    const title = 'Someone on X: “@a @b I’m guessing some internal infra system limitations” / X';
+    expect(buildSystemPrompt({ ...input, title }, target, [post])).not.toContain('Page title');
+    expect(buildSystemPrompt({ ...input, title }, target, ['Other words', `<g1>${post}</g1>`])).not.toContain('Page title');
+    expect(buildSystemPrompt({ ...input, title, summary: 'S' }, target, [post])).toContain('Page summary: S');
+    // A title cut short still repeats the start of a long text.
+    const long = 'This is not a good recommendation. The plugin is outdated. The author itself calls it deprecated.';
+    expect(buildSystemPrompt({ ...input, title: `Olaf on X: “${long.slice(0, 70)}…”` }, target, [long])).not.toContain('Page title');
+    expect(buildSystemPrompt({ ...input, title }, target, ['Why is the reset always on the dot?'])).toContain('Page title');
+    expect(buildSystemPrompt({ ...input, title: 'Mercury - NASA Science' }, target, ['Mercury'])).toContain('Page title: Mercury - NASA Science');
+  });
+
   it('explains placeholders only when the batch has them', () => {
     expect(buildSystemPrompt(input, target, ['See <g1>this</g1>'])).toContain('placeholder tags');
   });

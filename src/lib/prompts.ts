@@ -1,7 +1,7 @@
 import { t, type Text } from './i18n';
 import type { Language } from './languages';
 import type { PromptConfig, Settings } from './settings';
-import { hasMarkup } from './markup';
+import { hasMarkup, stripMarkup } from './markup';
 
 /** A word and the translation it must get. */
 export interface Term {
@@ -137,7 +137,7 @@ export function buildSystemPrompt(input: PromptInput, target: Language, texts: s
   if (texts.some(hasMarkup)) sections.push(MARKUP_RULES);
 
   const context: string[] = [];
-  if (input.title) context.push(`Page title: ${input.title}`);
+  if (input.title && !repeatsText(input.title, texts)) context.push(`Page title: ${input.title}`);
   if (input.domain) context.push(`Subject area: ${input.domain}`);
   if (input.summary) context.push(`Page summary: ${input.summary}`);
   if (context.length > 0) {
@@ -161,6 +161,25 @@ export function buildSystemPrompt(input: PromptInput, target: Language, texts: s
     sections.push(`The paragraph this text was taken from, for reference only. Do not translate it:\n${input.around}`);
   }
   return sections.join('\n\n');
+}
+
+/** Text shorter than this is a label or a name, which the title may well explain. */
+const REPEAT_MIN = 20;
+/** How much of a longer text the title has to repeat, word for word, to count as a copy of it. */
+const REPEAT_SPAN = 60;
+
+const plain = (text: string): string => stripMarkup(text).replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * Whether the title holds one of the texts being translated, as a page whose title is the post it shows does. It
+ * then tells nothing the text does not, and only puts a second, differently quoted copy of it before the model.
+ */
+function repeatsText(title: string, texts: string[]): boolean {
+  const heading = plain(title);
+  return texts.some((text) => {
+    const words = plain(text);
+    return words.length >= REPEAT_MIN && heading.includes(words.slice(0, REPEAT_SPAN));
+  });
 }
 
 const WORD_BEFORE = /[\p{L}\p{N}]$/u;
