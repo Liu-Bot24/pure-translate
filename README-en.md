@@ -2,7 +2,7 @@
 
 # Pure Translate
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.1) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.1) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.1) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.1)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.2) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.2) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.2) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.2)
 
 ![Pure Translate](assets/promotional/pure-translate-1200x510-en.png)
 
