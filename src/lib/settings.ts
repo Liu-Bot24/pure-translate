@@ -11,7 +11,7 @@ export type Reasoning = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
 export type DisplayStyle =
   | 'plain' | 'faded' | 'underline' | 'dashed' | 'wavy' | 'border' | 'highlight' | 'card' | 'blur' | 'italic' | 'bold';
 export type DisplayMode = 'bilingual' | 'translationOnly';
-export type SelectionMode = 'button' | 'auto' | 'off';
+export type SelectionMode = 'button' | 'hold' | 'auto' | 'off';
 export type ParagraphKey = 'off' | 'Control' | 'Alt' | 'Shift';
 export type TranslateRange = 'main' | 'all';
 export type Theme = 'auto' | 'light' | 'dark';
@@ -173,10 +173,14 @@ export interface Settings {
   skipLangs: string[];
   rules: SiteRule[];
 
-  /** What selecting text does: show the translate button, translate at once, or nothing. */
+  /** What selecting text does: show the translate button, wait for the left button held on it, translate at once, or nothing. */
   selectionMode: SelectionMode;
+  /** How long the left button is held on the selection before it is translated, in milliseconds. */
+  selectionHoldMs: number;
   /** Key held over a paragraph to translate just that paragraph. */
   paragraphKey: ParagraphKey;
+  /** How long that key is held before the paragraph is translated, in milliseconds. */
+  paragraphHoldMs: number;
   floatingButton: boolean;
   /** Vertical position of the floating button, as a share of the viewport height. */
   floatingButtonTop: number;
@@ -327,7 +331,10 @@ export const DEFAULT_SETTINGS: Settings = {
   skipLangs: [],
   rules: [],
   selectionMode: 'off',
+  selectionHoldMs: 500,
   paragraphKey: 'off',
+  // Long enough that Ctrl+C or Ctrl+click never counts as holding the key.
+  paragraphHoldMs: 350,
   floatingButton: false,
   floatingButtonTop: 0.6,
   floatingButtonSide: 'right',
@@ -361,9 +368,18 @@ export const DISPLAY_MODE_LABELS: Record<DisplayMode, Text> = {
 
 export const SELECTION_MODE_LABELS: Record<SelectionMode, Text> = {
   button: '选中后显示“译”按钮',
+  hold: '选中后按住鼠标左键',
   auto: '选中后直接翻译',
   off: '关闭',
 };
+
+/** What the options offer for the two hold times, in milliseconds. */
+export const SELECTION_HOLD_RANGE = { min: 500, max: 3000 } as const;
+export const PARAGRAPH_HOLD_RANGE = { min: 300, max: 3000 } as const;
+
+function holdMs(value: unknown, range: { min: number; max: number }, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(range.max, Math.max(range.min, value))) : fallback;
+}
 
 export const PARAGRAPH_KEY_LABELS: Record<ParagraphKey, Text> = {
   off: '关闭',
@@ -505,6 +521,8 @@ export function normalizeSettings(raw: unknown): Settings {
     rules: Array.isArray(value.rules) ? value.rules.map(normalizeRule) : DEFAULT_SETTINGS.rules,
     // The options offer this much; a backup may name anything.
     fontScale: Number.isFinite(value.fontScale) ? Math.min(160, Math.max(60, value.fontScale as number)) : DEFAULT_SETTINGS.fontScale,
+    selectionHoldMs: holdMs(value.selectionHoldMs, SELECTION_HOLD_RANGE, DEFAULT_SETTINGS.selectionHoldMs),
+    paragraphHoldMs: holdMs(value.paragraphHoldMs, PARAGRAPH_HOLD_RANGE, DEFAULT_SETTINGS.paragraphHoldMs),
     smartContext: { ...DEFAULT_SETTINGS.smartContext, ...record(value.smartContext) },
     contextMenu: { ...DEFAULT_SETTINGS.contextMenu, ...record(value.contextMenu) },
     imageEngine: typeof value.imageEngine === 'string' ? value.imageEngine : '',

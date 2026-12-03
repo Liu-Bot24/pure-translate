@@ -1,7 +1,7 @@
 """Browser checks for what unit tests cannot see: the extension loaded into a real Chromium.
 
 Usage: python tests/e2e/run_e2e.py [extension dir] [group ...]
-Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language.
+Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold.
 No group runs all of them.
 The extension dir defaults to .output/chrome-mv3 (run `pnpm build` first).
 
@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ARGS = sys.argv[1:]
 EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.join(ROOT, ".output", "chrome-mv3")
-GROUPS = [a for a in ARGS if not os.path.isdir(a)] or ["ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage", "language", "turned"]  # cost revisits a page spa wants unread
+GROUPS = [a for a in ARGS if not os.path.isdir(a)] or ["ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage", "language", "turned", "hold"]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
 # paragraphs of some 400 each.
@@ -227,7 +227,11 @@ TURNED_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><tit
 <p id="mixed">The ferry leaves at noon, <span id="spun">turned around</span> and <span id="moved">nudged up</span>, every single day.</p>
 </body></html>"""
 
-PAGES = {"/turned": TURNED_PAGE, "/large": LARGE_PAGE, "/usage": USAGE_PAGE, "/keys": KEYS_PAGE, "/queue": QUEUE_PAGE, "/guard": GUARD, "/read": READ, "/zh": ZH, "/frames": FRAMES, "/inner": INNER, "/feed": FEED, "/zhlong": ZH_PAGE, "/cost": COST_PAGE,
+HOLD_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbour log</title></head><body>
+<main><p id="h1">The harbour master keeps a careful log of every ship that enters the bay before dawn.</p>
+<p id="h2">Please read the <a id="hl" href="/hold-followed">full report about the northern lighthouse keepers</a> before the meeting starts.</p>
+<p id="h3">Fishing boats return to the quay every evening with their nets full of silver herring.</p></main></body></html>"""
+PAGES = {"/hold": HOLD_PAGE, "/turned": TURNED_PAGE, "/large": LARGE_PAGE, "/usage": USAGE_PAGE, "/keys": KEYS_PAGE, "/queue": QUEUE_PAGE, "/guard": GUARD, "/read": READ, "/zh": ZH, "/frames": FRAMES, "/inner": INNER, "/feed": FEED, "/zhlong": ZH_PAGE, "/cost": COST_PAGE,
          "/hidden": HIDDEN_PAGE, "/bank": BANK_ALONE, "/river": BANK_PAGE}
 
 requests_log = []
@@ -1301,6 +1305,165 @@ def choose_language(options, label):
     options.wait_for_timeout(900)
 
 
+def card_open(page):
+    return page.evaluate("() => [...document.querySelectorAll('pt-overlay')].some((h) => !!h.shadowRoot.querySelector('.card'))")
+
+
+def close_card(page):
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+
+
+def selected_point(page, selector):
+    """Selects the element's text and gives the middle of its first line."""
+    select(page, selector)
+    box = page.evaluate("""() => { const r = getSelection().getRangeAt(0).getClientRects()[0]; return { x: r.left + Math.min(r.width / 2, 60), y: r.top + r.height / 2 }; }""")
+    page.mouse.move(box["x"], box["y"])
+    return box
+
+
+def press(page, ms, modifier=None):
+    if modifier:
+        page.keyboard.down(modifier)
+    page.mouse.down()
+    page.wait_for_timeout(ms)
+    open_while_held = card_open(page)
+    page.mouse.up()
+    if modifier:
+        page.keyboard.up(modifier)
+    page.wait_for_timeout(300)
+    return open_while_held
+
+
+def group_hold(env):
+    print("== 划词浮窗: 选中后按住鼠标左键")
+    env.settings(smartContext={"enabled": False}, selectionMode="hold", selectionHoldMs=500)
+    page = env.open("/hold")
+    page.wait_for_timeout(800)
+
+    selected_point(page, "#h1")
+    check("短按选中的文字: 不出浮窗", not press(page, 250) and not card_open(page))
+
+    selected_point(page, "#h1")
+    held = press(page, 900)
+    check("按住选中的文字 0.5 秒: 还按着时浮窗已出现", held)
+    check("松手后: 浮窗还在", card_open(page))
+    page.wait_for_function("() => [...document.querySelectorAll('pt-overlay')].some((h) => /\\S/.test(h.shadowRoot.querySelector('.card .output')?.textContent || ''))", timeout=10000)
+    check("浮窗里有译文", True)
+    close_card(page)
+
+    url = page.url
+    selected_point(page, "#hl")
+    held = press(page, 900)
+    page.wait_for_timeout(500)
+    check("在链接里的选中文字上长按: 出浮窗, 松手不跳转", held and page.url == url, page.url)
+    close_card(page)
+    selected_point(page, "#hl")
+    press(page, 150)
+    page.wait_for_timeout(800)
+    check("对照: 同一处短按照常跳转", page.url != url, page.url)
+    page.goto(env.base + "/hold")
+    page.wait_for_timeout(800)
+
+    box = selected_point(page, "#h1")
+    page.mouse.down()
+    for step in range(1, 7):
+        page.mouse.move(box["x"] + step * 6, box["y"] + step)
+        page.wait_for_timeout(30)
+    page.wait_for_timeout(900)
+    dragged = card_open(page)
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    check("按住后拖动: 不出浮窗", not dragged and not card_open(page))
+    close_card(page)
+
+    page.evaluate("getSelection().removeAllRanges()")
+    box = page.evaluate("""() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#h3').firstChild); const b = r.getClientRects()[0]; getSelection().removeAllRanges(); return { x: b.left + 30, y: b.top + b.height / 2 }; }""")
+    page.mouse.click(box["x"], box["y"])
+    page.mouse.down(click_count=2)
+    page.wait_for_timeout(900)
+    double = card_open(page)
+    page.mouse.up(click_count=2)
+    page.wait_for_timeout(300)
+    check("双击选词时第二下按住: 不出浮窗", not double and not card_open(page))
+    close_card(page)
+
+    selected_point(page, "#h1")
+    check("按住 Ctrl 再长按: 不出浮窗", not press(page, 900, "Control") and not card_open(page))
+    close_card(page)
+
+    env.patch(selectionHoldMs=1500)
+    page.wait_for_timeout(500)
+    selected_point(page, "#h1")
+    page.mouse.down()
+    page.wait_for_timeout(900)
+    early = card_open(page)
+    page.wait_for_timeout(1000)
+    late = card_open(page)
+    page.mouse.up()
+    check("时长改成 1.5 秒: 0.9 秒时还没出, 1.9 秒时出现", not early and late, f"0.9s={early} 1.9s={late}")
+    close_card(page)
+
+    env.patch(selectionMode="button")
+    page.wait_for_timeout(500)
+    selected_point(page, "#h1")
+    check("改回显示译按钮: 长按不出浮窗", not press(page, 900) and not card_open(page))
+    page.evaluate("getSelection().removeAllRanges()")
+    page.close()
+
+    # The hover key waits as long as it is set to.
+    env.patch(selectionMode="off", paragraphKey="Shift", paragraphHoldMs=1200)
+    page = env.open("/hold")
+    page.wait_for_timeout(800)
+    box = page.locator("#h3").bounding_box()
+    page.mouse.move(box["x"] + 30, box["y"] + 8)
+    page.keyboard.down("Shift")
+    page.wait_for_timeout(700)
+    page.keyboard.up("Shift")
+    page.wait_for_timeout(1500)
+    check("悬停键时长 1.2 秒: 按住 0.7 秒不翻译", count(page) == 0, f"译文={count(page)}")
+    page.keyboard.down("Shift")
+    page.wait_for_timeout(1600)
+    page.keyboard.up("Shift")
+    page.wait_for_function("document.querySelectorAll('pt-translation').length === 1", timeout=10000)
+    check("悬停键时长 1.2 秒: 按住 1.6 秒翻译", translated(page, "#h3"))
+    env.patch(paragraphKey="off")
+    page.close()
+
+    env.settings(smartContext={"enabled": False})  # nothing about holding stored: the defaults show
+    options = env.options
+    options.bring_to_front()
+    options.goto(options.url.split("#")[0] + "#interaction")
+    options.wait_for_timeout(800)
+    labels = options.evaluate("() => [...document.querySelectorAll('#selectionMode option')].map((o) => o.textContent)")
+    check("下拉选项顺序: 按住鼠标左键在显示译按钮和直接翻译之间", labels[:3] == ["选中后显示“译”按钮", "选中后按住鼠标左键", "选中后直接翻译"], str(labels))
+    fields = lambda: options.locator(".field-label", has_text="按住时长").count()
+    hidden_before = fields()
+    options.select_option("#selectionMode", "hold")
+    options.wait_for_timeout(600)
+    shown = fields()
+    check("选按住鼠标左键: 下面多出按住时长", hidden_before == 0 and shown == 1, f"{hidden_before}->{shown}")
+    field = options.locator(".field", has=options.locator(".field-label", has_text="按住时长")).locator("input")
+    check("按住时长默认显示 0.5", field.input_value() == "0.5", field.input_value())
+    field.fill("0.2")
+    field.press("Enter")
+    options.wait_for_timeout(600)
+    check("填 0.2 秒: 按最短 0.5 秒保存", env.stored("selectionHoldMs") == 500 and field.input_value() == "0.5", f"{env.stored('selectionHoldMs')} {field.input_value()}")
+    field.fill("0.8")
+    field.press("Enter")
+    options.wait_for_timeout(600)
+    check("填 0.8 秒: 保存为 800 毫秒", env.stored("selectionHoldMs") == 800, str(env.stored("selectionHoldMs")))
+    options.select_option("#paragraphKey", "Alt")
+    options.wait_for_timeout(600)
+    check("悬停翻译选了按键: 也多出按住时长", fields() == 2, str(fields()))
+    second = options.locator(".field", has=options.locator(".field-label", has_text="按住时长")).nth(1).locator("input")
+    second.fill("0.1")
+    second.press("Enter")
+    options.wait_for_timeout(600)
+    check("悬停时长填 0.1 秒: 按最短 0.3 秒保存", env.stored("paragraphHoldMs") == 300, str(env.stored("paragraphHoldMs")))
+    env.patch(selectionMode="off", paragraphKey="off")
+
+
 def group_language(env):
     print("== 语言: 跟随浏览器、随时切换")
     chinese = launch(env.playwright, tempfile.mkdtemp(prefix="pt-e2e-zh-"), env.base, env.model, "zh-CN")
@@ -1486,7 +1649,7 @@ def launch(playwright, profile, base, model, language="zh-CN"):
 def main():
     site, model = serve(Site), serve(Model)
     runners = {"ui": group_ui, "fullscreen": group_fullscreen, "frames": group_frames, "context": group_context, "cost": group_cost,
-               "spa": group_spa, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language, "turned": group_turned}
+               "spa": group_spa, "hold": group_hold, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language, "turned": group_turned}
     with sync_playwright() as p:
         env = launch(p, tempfile.mkdtemp(prefix="pt-e2e-"), f"http://127.0.0.1:{site}", model)
         context, options = env.context, env.options

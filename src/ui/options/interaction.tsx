@@ -1,17 +1,27 @@
 import {
+  PARAGRAPH_HOLD_RANGE,
   PARAGRAPH_KEY_LABELS,
+  SELECTION_HOLD_RANGE,
   SELECTION_MODE_LABELS,
   type ContextMenuSettings,
   type FloatingSide,
   type ParagraphKey,
   type SelectionMode,
 } from '@/lib/settings';
-import { Card, Field, LanguageSelect, PageHead, Segmented, Select, Switch } from '@/ui/components';
+import { Card, Field, LanguageSelect, NumberInput, PageHead, Segmented, Select, Switch } from '@/ui/components';
 import type { PageProps } from './shared';
 import { ShortcutsCard } from './shortcuts';
 import { labelOptions, options, t } from '@/lib/i18n';
 
 const SIDES = [['right', '右侧'], ['left', '左侧']] as const;
+
+/** A hold time stored in milliseconds, typed in seconds. */
+function HoldSeconds(props: { ms: number; range: { min: number; max: number }; onCommit: (ms: number) => void }) {
+  return (
+    <NumberInput label={t('按住时长（秒）')} value={props.ms / 1000} min={props.range.min / 1000} max={props.range.max / 1000} step={0.05}
+      onCommit={(seconds) => props.onCommit(seconds === null ? props.range.min : Math.round(seconds * 1000))} />
+  );
+}
 
 export function InteractionPage({ settings, update }: PageProps) {
   const menu = (patch: Partial<ContextMenuSettings>) => void update({ contextMenu: { ...settings.contextMenu, ...patch } });
@@ -40,12 +50,22 @@ export function InteractionPage({ settings, update }: PageProps) {
         <Field label={t('选中文字后')}>
           <Select<SelectionMode> id="selectionMode" value={settings.selectionMode} options={labelOptions(SELECTION_MODE_LABELS)} onChange={(selectionMode) => void update({ selectionMode })} />
         </Field>
+        {settings.selectionMode === 'hold' && (
+          <Field label={t('按住时长（秒）')} hint={t('按住选中的文字不动，到时长后翻译；按住后拖动仍是拖动文字。最短 {s} 秒。', { s: SELECTION_HOLD_RANGE.min / 1000 })}>
+            <HoldSeconds ms={settings.selectionHoldMs} range={SELECTION_HOLD_RANGE} onCommit={(selectionHoldMs) => void update({ selectionHoldMs })} />
+          </Field>
+        )}
       </Card>
 
       <Card title={t('悬停翻译')}>
-        <Field label={t('按住此键翻译鼠标下的段落')} hint={t('按住约 0.3 秒翻译，再次按住还原；按住时移动鼠标可连续翻译。')}>
+        <Field label={t('按住此键翻译鼠标下的段落')} hint={t('按住到设定时长后翻译，再次按住还原；按住时移动鼠标可连续翻译。')}>
           <Select<ParagraphKey> id="paragraphKey" value={settings.paragraphKey} options={labelOptions(PARAGRAPH_KEY_LABELS)} onChange={(paragraphKey) => void update({ paragraphKey })} />
         </Field>
+        {settings.paragraphKey !== 'off' && (
+          <Field label={t('按住时长（秒）')} hint={t('最短 {s} 秒。', { s: PARAGRAPH_HOLD_RANGE.min / 1000 })}>
+            <HoldSeconds ms={settings.paragraphHoldMs} range={PARAGRAPH_HOLD_RANGE} onCommit={(paragraphHoldMs) => void update({ paragraphHoldMs })} />
+          </Field>
+        )}
       </Card>
 
       <Card title={t('输入框翻译')}>

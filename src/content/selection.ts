@@ -43,6 +43,8 @@ const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', '']);
  * before anything was spent.
  */
 const AUTO_SETTLE_MS = 400;
+/** Moving further than this while holding is a drag of the text, not a hold. */
+const HOLD_SLOP_PX = 4;
 
 interface Snapshot {
   text: string;
@@ -223,6 +225,8 @@ export class SelectionTranslator {
   private translation = '';
   /** What shows was done with during fullscreen; it is taken away on the way out. */
   private leftOver = false;
+  /** The left button held down on the selection, waiting to be held long enough. */
+  private hold: { timer: number; x: number; y: number } | null = null;
 
   constructor(
     private settings: EffectiveSettings,
@@ -241,12 +245,14 @@ export class SelectionTranslator {
 
   updateSettings(next: EffectiveSettings) {
     this.settings = next;
-    if (next.selectionMode === 'off') this.hideBar();
+    if (next.selectionMode !== 'hold') this.cancelHold();
+    if (next.selectionMode !== 'button') this.hideBar();
     this.syncListeners();
   }
 
   destroy() {
     this.closeAll();
+    this.cancelHold();
     this.listen(false);
     window.removeEventListener('contextmenu', this.onContextMenu, { capture: true });
     this.overlay.remove();
@@ -361,12 +367,76 @@ export class SelectionTranslator {
   }
 
   private onMouseDown = (event: MouseEvent) => {
+    this.cancelHold();
     if (this.overlay.contains(event)) return;
     this.hideBar();
     this.closeCard();
+    if (this.settings.selectionMode === 'hold') this.startHold(event);
   };
 
+  /**
+   * A plain press of the left button on text that was already selected. A double or triple
+   * click selects as it goes down, and a modifier means a new tab, a longer or a column selection.
+   */
+  private startHold(event: MouseEvent) {
+    if (event.button !== 0 || event.detail > 1 || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+    const range = this.pageRange();
+    if (!range) return;
+    const { clientX: x, clientY: y } = event;
+    const onText = Array.from(range.getClientRects()).some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1);
+    if (!onText) return;
+    // Taken now: letting go clears the selection.
+    const snapshot = this.readAllowed();
+    if (!snapshot?.text || isBlankText(snapshot.text)) return;
+    const timer = window.setTimeout(() => {
+      this.cancelHold();
+      this.pointer = { x, y };
+      this.swallowNextClick();
+      void this.openCard(snapshot);
+    }, this.settings.selectionHoldMs);
+    this.hold = { timer, x, y };
+    window.addEventListener('mousemove', this.onHoldMove, { capture: true, passive: true });
+    window.addEventListener('dragstart', this.cancelHold, { capture: true, passive: true });
+    window.addEventListener('blur', this.cancelHold);
+  }
+
+  private onHoldMove = (event: MouseEvent) => {
+    if (!this.hold) return;
+    if (Math.abs(event.clientX - this.hold.x) > HOLD_SLOP_PX || Math.abs(event.clientY - this.hold.y) > HOLD_SLOP_PX) this.cancelHold();
+  };
+
+  private cancelHold = () => {
+    if (!this.hold) return;
+    clearTimeout(this.hold.timer);
+    this.hold = null;
+    window.removeEventListener('mousemove', this.onHoldMove, { capture: true });
+    window.removeEventListener('dragstart', this.cancelHold, { capture: true });
+    window.removeEventListener('blur', this.cancelHold);
+  };
+
+  /**
+   * Letting go after a hold would also click what lies under the text: a link would be followed.
+   * Only that one click is kept from the page.
+   */
+  private swallowNextClick() {
+    const swallow = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const done = () => {
+      window.removeEventListener('click', swallow, { capture: true });
+      window.removeEventListener('mouseup', release, { capture: true });
+      window.removeEventListener('mousedown', done, { capture: true });
+    };
+    // The click comes straight after the button is let go, before anything waiting on a timer.
+    const release = () => setTimeout(done, 0);
+    window.addEventListener('click', swallow, { capture: true });
+    window.addEventListener('mouseup', release, { capture: true, passive: true });
+    window.addEventListener('mousedown', done, { capture: true, passive: true });
+  }
+
   private onMouseUp = (event: MouseEvent) => {
+    this.cancelHold();
     if (this.overlay.contains(event) || event.button !== 0) return;
     this.pointer = { x: event.clientX, y: event.clientY };
     // The selection settles only after the event has run its course.
@@ -380,10 +450,14 @@ export class SelectionTranslator {
   };
 
   private onKeyDown = (event: KeyboardEvent) => {
+    this.cancelHold();
     if (event.key === 'Escape') this.closeAll();
   };
 
-  private onScroll = () => this.hideBar();
+  private onScroll = () => {
+    this.cancelHold();
+    this.hideBar();
+  };
 
   /** Takes the bar and the card away. During fullscreen they only go quiet: nodes leave on the way out. */
   closeAll = () => {
@@ -414,7 +488,7 @@ export class SelectionTranslator {
       return;
     }
     if (this.settings.selectionMode === 'auto') void this.openCard(snapshot, true);
-    else this.showBar(snapshot);
+    else if (this.settings.selectionMode === 'button') this.showBar(snapshot);
   };
 
   private anchorRect(snapshot: Snapshot | null): DOMRect {

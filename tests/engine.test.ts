@@ -569,6 +569,14 @@ describe('translation routing', () => {
     expect(chosen).toMatchObject({ floatingButton: true, selectionMode: 'button' });
   });
 
+  it('keeps the two hold times within what the options offer', () => {
+    expect(normalizeSettings({ version: 3 })).toMatchObject({ selectionHoldMs: 500, paragraphHoldMs: 350 });
+    expect(normalizeSettings({ version: 3, selectionHoldMs: 100, paragraphHoldMs: 0 })).toMatchObject({ selectionHoldMs: 500, paragraphHoldMs: 300 });
+    expect(normalizeSettings({ version: 3, selectionHoldMs: 99999, paragraphHoldMs: 1200.4 })).toMatchObject({ selectionHoldMs: 3000, paragraphHoldMs: 1200 });
+    expect(normalizeSettings({ version: 3, selectionHoldMs: '800', paragraphHoldMs: null })).toMatchObject({ selectionHoldMs: 500, paragraphHoldMs: 350 });
+    expect(normalizeSettings({ version: 3, selectionMode: 'hold', selectionHoldMs: 750 })).toMatchObject({ selectionMode: 'hold', selectionHoldMs: 750 });
+  });
+
   it('applies model overrides over provider parameters and merges extra body', async () => {
     const calls = stubFetch(() => reply(['甲']));
     const provider = llm('a', {

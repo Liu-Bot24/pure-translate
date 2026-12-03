@@ -2,9 +2,6 @@ import type { EffectiveSettings } from '@/lib/rules';
 import { deepActiveElement } from './overlay';
 import type { PageTranslator } from './page-translator';
 
-/** Long enough that Ctrl+C or Ctrl+click never counts as holding the key. */
-const HOLD_MS = 350;
-
 /** Whether the keyboard is in something the user writes in. */
 function isTyping(): boolean {
   const active = deepActiveElement();
@@ -76,7 +73,7 @@ export class ParagraphHotkey {
       this.holding = true;
       if (isTyping() || !document.getSelection()?.isCollapsed) return;
       this.translator.translateParagraphAt(this.x, this.y, true);
-    }, HOLD_MS);
+    }, this.settings.paragraphHoldMs);
   };
 
   private cancel = () => {
