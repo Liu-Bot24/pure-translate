@@ -99,6 +99,15 @@ function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement): Snap
   };
 }
 
+/** Where the selection shows: its lines, or for a text field, which keeps them to itself, the field. */
+function selectionArea(): DOMRect[] {
+  const active = deepActiveElement();
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return [active.getBoundingClientRect()];
+  const selection = activeSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return [];
+  return Array.from(selection.getRangeAt(0).getClientRects());
+}
+
 function readSelection(): Snapshot | null {
   const active = deepActiveElement();
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
@@ -380,16 +389,17 @@ export class SelectionTranslator {
    */
   private startHold(event: MouseEvent) {
     if (event.button !== 0 || event.detail > 1 || event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
-    const range = this.pageRange();
-    if (!range) return;
-    const { clientX: x, clientY: y } = event;
-    const onText = Array.from(range.getClientRects()).some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1);
-    if (!onText) return;
-    // Taken now: letting go clears the selection.
+    // Wherever selecting shows a card or the button: page text, editable text and text fields. Taken now:
+    // letting go clears the selection.
     const snapshot = this.readAllowed();
     if (!snapshot?.text || isBlankText(snapshot.text)) return;
+    const { clientX: x, clientY: y } = event;
+    const onText = selectionArea().some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1);
+    if (!onText) return;
     const timer = window.setTimeout(() => {
       this.cancelHold();
+      // A press beside the selection, which a text field only tells apart this way, has cleared it by now.
+      if (this.readAllowed()?.text !== snapshot.text) return;
       this.pointer = { x, y };
       this.swallowNextClick();
       void this.openCard(snapshot);

@@ -230,7 +230,9 @@ TURNED_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><tit
 HOLD_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbour log</title></head><body>
 <main><p id="h1">The harbour master keeps a careful log of every ship that enters the bay before dawn.</p>
 <p id="h2">Please read the <a id="hl" href="/hold-followed">full report about the northern lighthouse keepers</a> before the meeting starts.</p>
-<p id="h3">Fishing boats return to the quay every evening with their nets full of silver herring.</p></main></body></html>"""
+<p id="h3">Fishing boats return to the quay every evening with their nets full of silver herring.</p></main>
+<div id="editor" contenteditable="true"><p id="ed">Hello everyone, this is my reply about the harbour.</p></div>
+<textarea id="field" rows="4" cols="60">Hello everyone, this reply sits in a plain text field.</textarea></body></html>"""
 PAGES = {"/hold": HOLD_PAGE, "/turned": TURNED_PAGE, "/large": LARGE_PAGE, "/usage": USAGE_PAGE, "/keys": KEYS_PAGE, "/queue": QUEUE_PAGE, "/guard": GUARD, "/read": READ, "/zh": ZH, "/frames": FRAMES, "/inner": INNER, "/feed": FEED, "/zhlong": ZH_PAGE, "/cost": COST_PAGE,
          "/hidden": HIDDEN_PAGE, "/bank": BANK_ALONE, "/river": BANK_PAGE}
 
@@ -1391,6 +1393,25 @@ def group_hold(env):
     selected_point(page, "#h1")
     check("按住 Ctrl 再长按: 不出浮窗", not press(page, 900, "Control") and not card_open(page))
     close_card(page)
+
+    # Reply boxes and text fields: the card shows there for the other ways too, with Replace.
+    replace = "() => [...document.querySelectorAll('pt-overlay')].some((h) => !!h.shadowRoot.querySelector('.card .replace'))"
+    page.focus("#editor")
+    selected_point(page, "#ed")
+    held = press(page, 900)
+    check("回帖框(可编辑区)里按住选中的文字: 出浮窗, 带替换", held and page.evaluate(replace))
+    close_card(page)
+    field = page.locator("#field").bounding_box()
+    page.evaluate("() => { const f = document.querySelector('#field'); f.focus(); f.setSelectionRange(0, 14); }")
+    page.mouse.move(field["x"] + 20, field["y"] + 12)
+    held = press(page, 900)
+    check("输入框里按住选中的文字: 出浮窗, 带替换", held and page.evaluate(replace))
+    close_card(page)
+    page.evaluate("() => { const f = document.querySelector('#field'); f.focus(); f.setSelectionRange(0, 14); }")
+    page.mouse.move(field["x"] + field["width"] - 20, field["y"] + field["height"] - 12)
+    check("输入框里按住没选中的地方: 不出浮窗", not press(page, 900) and not card_open(page))
+    close_card(page)
+    page.evaluate("() => { document.activeElement.blur(); getSelection().removeAllRanges(); }")
 
     env.patch(selectionHoldMs=1500)
     page.wait_for_timeout(500)
