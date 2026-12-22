@@ -13,7 +13,7 @@ class ImageModel(Model):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         parts = request["messages"][1]["content"]
         assert any(x.get("type") == "image_url" for x in parts)
-        self.calls.append(request["model"])
+        self.calls.append((request["model"], request["stream"]))
         reply = self.replies.pop(0)
         self.send_response(400 if reply is None else 200)
         self.send_header("Content-Type", "application/json")
@@ -27,7 +27,10 @@ def check(env):
     env.settings(providers=providers, imageEngine="model:mock/m1", targetLang="en")
     page = env.open("/read")
     src = page.evaluate("document.createElement('canvas').toDataURL()")
-    ImageModel.replies[:] = ["hello", "", None, "مرحبا"]
+    # HTTP 400 retries once without streaming. Both attempts must fail before
+    # the card offers a manual retry.
+    ImageModel.calls.clear()
+    ImageModel.replies[:] = ["hello", "", None, None, "مرحبا"]
     env.worker.evaluate("""([src,tab]) => chrome.contextMenus.onClicked.dispatch(
         {menuItemId:'pure-translate-image',srcUrl:src,frameId:0},tab)""", [src, env.tab(page)])
     output = page.locator(".card .output")
@@ -41,7 +44,7 @@ def check(env):
     output.locator(".error").click()
     output.get_by_text("مرحبا", exact=True).wait_for()
     assert output.get_attribute("dir") == "rtl"
-    assert ImageModel.calls == ["m1", "m2", "m2", "m2"]
+    assert ImageModel.calls == [("m1", True), ("m2", True), ("m2", True), ("m2", False), ("m2", True)]
     page.locator(".card .close").click()
     assert page.locator(".card").count() == 0
     print("image card controls, model/target changes, empty reply, retry and close passed")

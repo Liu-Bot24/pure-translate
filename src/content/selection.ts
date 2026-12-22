@@ -314,6 +314,18 @@ export class SelectionTranslator {
     this.openCard({ text, around: current?.around, rect: current?.rect ?? null, replace: current?.replace });
   }
 
+  /** A requested paragraph whose selection must remain intact until the user releases it. */
+  previewParagraph(text: string, translation: string): () => void {
+    const current = this.readAllowed();
+    if (current && !isFullscreen()) {
+      void this.openCard({ text, rect: current.rect }, false, translation);
+    }
+    const card = this.card;
+    return () => {
+      if (current && this.card === card) this.closeCard();
+    };
+  }
+
   /** From the right-click menu on an image: the text in it, translated, in a card where it was clicked. */
   translateImage(src: string) {
     if (isFullscreen()) return;
@@ -568,7 +580,7 @@ export class SelectionTranslator {
   }
 
   private mountCard(source: HTMLElement, snapshot: Snapshot | null,
-    translate: (language: string, engine: string, output: HTMLElement) => Promise<void>) {
+    translate: (language: string, engine: string, output: HTMLElement) => Promise<void>, initialEngine?: string) {
     const output = document.createElement('div');
     output.className = 'output';
 
@@ -606,7 +618,7 @@ export class SelectionTranslator {
     engine.className = 'engine';
     const choices = snapshot ? engineChoices(this.settings) : imageEngineChoices(this.settings);
     engine.append(...choices.map(({ ref, label }) => new Option(label, ref)));
-    const chosen = snapshot ? engineForScene(this.settings, 'selection') : this.settings.imageEngine;
+    const chosen = initialEngine ?? (snapshot ? engineForScene(this.settings, 'selection') : this.settings.imageEngine);
     // A service still chosen but switched off is shown as such, not as an empty picker.
     if (![...engine.options].some((option) => option.value === chosen)) engine.append(new Option(engineLabel(this.settings, chosen), chosen));
     engine.value = chosen;
@@ -645,7 +657,7 @@ export class SelectionTranslator {
   }
 
   /** auto: opened by the selection itself rather than asked for. */
-  private async openCard(snapshot: Snapshot, auto = false) {
+  private async openCard(snapshot: Snapshot, auto = false, preview?: string) {
     if (isFullscreen()) return;
     this.hideBar();
     this.closeCard();
@@ -660,9 +672,15 @@ export class SelectionTranslator {
     source.addEventListener('click', () => source.classList.toggle('open'));
 
     const { card, language, output, run } = this.mountCard(source, snapshot, (lang, engine, element) =>
-      this.translate(snapshot, lang, engine, element));
+      this.translate(snapshot, lang, engine, element), preview === undefined ? undefined : this.settings.pageEngine);
 
     const target = this.settings.targetLang;
+    if (preview !== undefined) {
+      language.value = target;
+      this.translation = preview;
+      showTranslation(output, preview, target);
+      return;
+    }
     const flip = await inLanguage(snapshot.text, target);
     if (ticket !== this.request || this.card !== card) return;
     language.value = flip ? alternateLanguage(target) : target;

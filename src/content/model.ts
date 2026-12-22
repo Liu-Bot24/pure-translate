@@ -1,9 +1,11 @@
 /** Custom tag for injected translations: page CSS aimed at div/span/p never matches it. */
 export const TRANSLATION_TAG = 'pt-translation';
-/** Marks source that translation-only display collapses with CSS alone. */
-export const HIDE_ATTRIBUTE = 'data-pt-only';
 export const STYLE_ELEMENT_ID = 'pure-translate-style';
 export const CUSTOM_STYLE_ELEMENT_ID = 'pure-translate-custom-style';
+
+export function isShortLabel(text: string): boolean {
+  return text.length <= 24 && !text.includes('\n') && text.split(' ').length <= 4;
+}
 
 /** Where paragraphs start: an element, or a shadow tree's root. */
 export type Host = Element | ShadowRoot;
@@ -15,6 +17,17 @@ export interface Part {
   atom: boolean;
   /** A picture that is only worth repeating once the source is hidden. */
   media: boolean;
+  /** Verbatim code or emoji for the separate reader. */
+  words?: string;
+}
+
+/** An original text run, before whitespace folding or substitution of formatting tags. */
+export interface SourceText {
+  node: Text;
+  parent: Node;
+  value: string;
+  link: Element | null;
+  href: string | null;
 }
 
 /** A piece of a page that is translated as one. */
@@ -22,6 +35,8 @@ export interface Passage {
   host: Host;
   /** Consecutive children of the host that make up the passage, in document order. */
   nodes: Node[];
+  /** Only text actually included by the segmenter. Never sent to the provider. */
+  sources: SourceText[];
   /** Plain reading. */
   text: string;
   /** What the translator gets: the text with formatting as placeholders. */

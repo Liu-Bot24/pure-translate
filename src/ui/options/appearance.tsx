@@ -75,7 +75,7 @@ export function AppearancePage({ settings, update }: PageProps) {
         </Field>
       </Card>
 
-      <Card title={t('自定义 CSS')} desc={t('应用到所有网站。用 pt-translation 选择器选中译文。')}>
+      <Card title={t('自定义 CSS')} desc={t('双语译文用 pt-translation，原位译文整段用 [data-pt-render]。后者直接作用于网页元素，建议只改颜色和文字装饰。')}>
         <TextArea id="customCss" label={t('自定义 CSS')} mono rows={5} value={settings.customCss} placeholder={t('作用于所有网站译文的样式规则')} onCommit={(customCss) => void update({ customCss })} />
       </Card>
     </>

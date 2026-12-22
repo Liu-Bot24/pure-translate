@@ -3,7 +3,7 @@ import { textNodesIn } from './selection-range';
 import { pageAddress } from '@/lib/context-service';
 import { getLanguage } from '@/lib/languages';
 import { stripMarkup } from '@/lib/markup';
-import { IDLE_PAGE_STATE, type PageState, type PrepareContextResponse, type TranslateResponse } from '@/lib/messages';
+import { IDLE_PAGE_STATE, type PageState, type PrepareContextResponse, type ReadingEntry, type TranslateResponse } from '@/lib/messages';
 import { resolveEngine } from '@/lib/router';
 import type { EffectiveSettings } from '@/lib/rules';
 import { canonicalJson } from '@/lib/settings';
@@ -13,6 +13,7 @@ import { TRANSLATION_TAG, type Host, type Passage } from './model';
 import { readPageText } from './page-text';
 import { composedContains, createPlayerBoundary, parentAcross, type PlayerBoundary } from './player-boundary';
 import { createPresenter, type Output, type View } from './presenter';
+import { RENDER } from './in-place-styles';
 import { createRevealWatch } from './reveal-watch';
 import { createSegmenter } from './segmenter';
 import { findSiteRule, mergeSiteRule, type SiteRule } from './site-rules';
@@ -37,6 +38,7 @@ interface Item {
   reinserts: number;
   /** Explicitly requested by the user: always translate and always show the result. */
   forced?: boolean;
+  previewed?: boolean;
   /** Sent without the page being read: too little needed a model so far for a reading to pay off. */
   direct?: boolean;
 }
@@ -82,7 +84,15 @@ interface ParagraphTarget {
 }
 
 function isShown(target: ParagraphTarget): boolean {
-  return !!target.item?.output.element;
+  return !!target.item?.output.shown || !!target.item?.previewed;
+}
+
+type Preview = (source: string, translation: string) => () => void;
+
+function readableTranslation({ passage, translation }: Item): string {
+  const text = (translation ?? '').replace(/<x(\d+)\s*(?:\/>|>(?:\s*<\/x\1>)?)/g,
+    (_, id: string) => passage.parts.get(Number(id))?.words ?? '');
+  return stripMarkup(text);
 }
 
 /** The page as a model should read it before translating. */
@@ -144,12 +154,6 @@ function matchesDeep(root: ParentNode, selector: string): { matches: Element[]; 
   return { matches, roots };
 }
 
-/** Where a translation's links lead. */
-function linksOf({ parts, envelope }: Passage): string {
-  const elements = [envelope, ...[...parts.values()].map((part) => part.element)];
-  return elements.flatMap((element) => (element?.localName === 'a' ? [element.getAttribute('href')] : [])).join('\n');
-}
-
 /**
  * Which item each passage of a host carries on: the one with the same words made of the same nodes; failing
  * that, one whose nodes have all left the host, where as many left as arrived, taken in order. Two paragraphs
@@ -194,18 +198,6 @@ function continued(host: Host, items: readonly Item[], passages: readonly Passag
   return result;
 }
 
-/** Whether the page replaced elements a translation copies by ones that differ, the words being the same. */
-function replacesSources(known: Passage, next: Passage): boolean {
-  if (known.payload !== next.payload || known.parts.size !== next.parts.size) return false;
-  const differs = (from: Element | null, to: Element | null, deep: boolean) =>
-    from !== to && (!from || !to || (deep ? !from.isEqualNode(to) : !from.cloneNode().isEqualNode(to.cloneNode())));
-  if (differs(known.envelope, next.envelope, false)) return true;
-  for (const [id, part] of known.parts) {
-    if (differs(part.element, next.parts.get(id)?.element ?? null, part.atom)) return true;
-  }
-  return false;
-}
-
 /** `closest`, also from inside shadow trees. */
 function closestAcross(node: Node, selector: string): Element | null {
   let from: Node | null = node;
@@ -231,7 +223,12 @@ export class PageTranslator {
     style: this.settings.displayStyle,
     translationOnly: this.settings.displayMode === 'translationOnly',
     fontScale: this.settings.fontScale,
-  }));
+    color: this.settings.translationColor,
+    custom: !!this.settings.extraCss,
+  }), (output) => {
+    const item = this.itemByOutput.get(output);
+    if (item && !item.dead) this.render(item);
+  });
   private readonly segmenter = createSegmenter({
     excluded: (el) => this.guard.isPlayer(el) || (!!this.rule?.exclude && el.matches(this.rule.exclude)),
     contentOnly: () => this.settings.range === 'main',
@@ -270,6 +267,8 @@ export class PageTranslator {
 
   private items = new Map<Host, Item[]>();
   private itemByOutput = new WeakMap<Output, Item>();
+  private readonly readingIds = new WeakMap<Output, number>();
+  private nextReadingId = 1;
   private waiting = new Map<Element, Set<Item>>();
   private queue: Item[] = [];
   private inFlight = 0;
@@ -277,6 +276,8 @@ export class PageTranslator {
   private cache = new Map<string, string>();
 
   private deferred = new Set<Item>();
+  private selected = new Set<Item>();
+  private preview?: { items: Item[]; show: Preview; close?: () => void };
   /** What changed in this task; drawn together at its end, so reading and writing the page never alternate. */
   private toDraw = new Set<Item>();
   private mutationTimer: number | undefined;
@@ -419,12 +420,14 @@ export class PageTranslator {
     let done = 0;
     let failed = 0;
     let translated = 0;
+    let separate = 0;
     for (const item of this.allItems()) {
       if (item.state === 'pending') continue;
       total++;
       if (item.state === 'done' || item.state === 'skipped') done++;
       else if (item.state === 'error') failed++;
       if (item.state === 'done') translated++;
+      if (item.output.separate && item.output.connected) separate++;
     }
     return {
       ...IDLE_PAGE_STATE,
@@ -434,6 +437,7 @@ export class PageTranslator {
       done,
       failed,
       translated,
+      separate,
       lastError: failed > 0 ? this.lastError : '',
       context: this.contextStatus,
       contextSummary: this.contextSummary,
@@ -445,11 +449,41 @@ export class PageTranslator {
   /** Completed outputs still in this document, including ones inside its shadow trees. */
   countShown(): number {
     let count = 0;
-    for (const { output } of this.allItems()) {
-      const node = output.element;
-      if (node?.isConnected && !node.querySelector('pt-spinner, pt-error')) count++;
+    for (const { output, previewed } of this.allItems()) {
+      if (previewed || (output.shown?.kind === 'translation' && output.connected)) count++;
     }
     return count;
+  }
+
+  /** Only read by the extension popup, on demand. Never include page HTML or send another request. */
+  readingEntries(): ReadingEntry[] {
+    if (!this.running || isFullscreen()) return [];
+    const entries = [...this.allItems()].filter(({ output }) => output.separate && output.connected);
+    entries.sort((a, b) => {
+      const order = a.passage.nodes[0]!.compareDocumentPosition(b.passage.nodes[0]!);
+      return order & Node.DOCUMENT_POSITION_DISCONNECTED ? 0 :
+        order & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : order & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+    });
+    return entries.map(item => {
+      const { passage, output } = item;
+      let id = this.readingIds.get(output);
+      if (id === undefined) this.readingIds.set(output, (id = this.nextReadingId++));
+      return { id, source: passage.text, translation: readableTranslation(item),
+        reason: output.separate!, lang: this.settings.targetLang };
+    });
+  }
+
+  locateReading(id: number): boolean {
+    if (isFullscreen()) return false;
+    for (const { output, passage } of this.allItems()) {
+      if (this.readingIds.get(output) !== id || !output.separate || !output.connected) continue;
+      this.segmenter.beginPass();
+      const anchor = this.segmenter.anchorOf(passage);
+      if (!anchor || this.guard.isInside(anchor)) return false;
+      anchor.scrollIntoView({ block: 'center', inline: 'nearest' });
+      return true;
+    }
+    return false;
   }
 
   setLanguage(language: string) {
@@ -503,10 +537,15 @@ export class PageTranslator {
       this.notify();
       return;
     }
-    if (prev.displayStyle !== next.displayStyle || prev.displayMode !== next.displayMode || prev.fontScale !== next.fontScale) {
-      for (const item of this.allItems()) if (item.output.element) this.render(item);
+    if (prev.displayStyle !== next.displayStyle || prev.displayMode !== next.displayMode ||
+        prev.fontScale !== next.fontScale || prev.translationColor !== next.translationColor || prev.extraCss !== next.extraCss) {
+      if (next.displayMode !== 'translationOnly') this.clearPreview();
+      for (const item of this.allItems()) {
+        if (item.output.shown || this.selected.has(item) || item.state === 'queued' || item.state === 'loading') this.render(item);
+      }
     }
-    if (prev.extraCss !== next.extraCss || prev.translationColor !== next.translationColor || prev.fontScale !== next.fontScale) {
+    if (prev.extraCss !== next.extraCss || prev.translationColor !== next.translationColor ||
+        prev.fontScale !== next.fontScale || prev.displayStyle !== next.displayStyle) {
       removeStyle(document);
       injectStyle(document, this.customCss());
       for (const root of this.shadowRoots) {
@@ -518,7 +557,7 @@ export class PageTranslator {
 
   private customCss(): string {
     const { translationColor, fontScale, extraCss } = this.settings;
-    return appearanceCss(translationColor, fontScale, extraCss);
+    return appearanceCss(translationColor, fontScale, extraCss, this.settings.displayStyle);
   }
 
   private run() {
@@ -554,6 +593,7 @@ export class PageTranslator {
   /** The tab came to the front: what waited for someone to look at it goes ahead. */
   private onVisibilityChange = () => {
     if (document.hidden || !this.running) return;
+    this.presenter.resume();
     this.scheduleFlush();
     if (this.titleDeferred && !isFullscreen()) {
       this.titleDeferred = false;
@@ -857,6 +897,9 @@ export class PageTranslator {
     clearTimeout(this.navigationTimer);
     this.mutationTimer = this.flushTimer = this.navigationTimer = undefined;
     this.scanning.clear();
+    this.clearPreview();
+    document.removeEventListener('selectionchange', this.retrySelected);
+    this.selected.clear();
     this.drop([...this.allItems()]);
     this.items.clear();
     this.waiting.clear();
@@ -896,24 +939,22 @@ export class PageTranslator {
     const next: Item[] = [];
     for (const passage of passages) {
       const known = carriedOn.get(passage);
-      // Other placeholders and other links: the mapping at hand would lead to where the page no longer does.
-      const relinked = !!known && known.passage.payload !== passage.payload && linksOf(known.passage) !== linksOf(passage);
-      if (known && !relinked) {
+      // Reuse a result only for the exact payload. Retain the new source
+      // identities even if the replacement nodes look identical to the old ones.
+      const remap = !!known && known.passage.payload !== passage.payload;
+      if (known && !remap) {
         gone.delete(known);
-        // Same text: what was sent, and the formatting it maps back to, still stand, unless the
-        // page put other elements in that formatting's place: a link to another address, say.
-        const { payload, parts, envelope } = known.passage;
-        known.passage = replacesSources(known.passage, passage) ? passage : { ...passage, payload, parts, envelope };
+        known.passage = passage;
         known.output.rebind(known.passage);
         // Also one held back while it stood in a player or an editor, or while its nodes were being moved.
-        if (known.output.element || (known.state !== 'pending' && known.state !== 'skipped')) this.render(known);
+        if (known.output.shown || (known.state !== 'pending' && known.state !== 'skipped')) this.render(known);
         // What is watched for it may have been replaced by its twin, and would never come into view.
         if (known.target && known.target !== this.segmenter.anchorOf(passage)) {
           this.untrack(known);
           this.track(known);
         }
         next.push(known);
-      } else if (this.active || relinked) {
+      } else if (this.active || remap) {
         // With only single paragraphs running, a rescan must not pick up their neighbours.
         const item = this.newItem(passage);
         next.push(item);
@@ -960,10 +1001,36 @@ export class PageTranslator {
     }, MUTATION_DELAY_MS);
   }
 
+  private updateBoundaries(changed: Set<Element>, arrived: Set<Element>, touched: Set<Node>) {
+    const closed = new Set<Host>();
+    const merged = new Set<Host>();
+    const include = this.active ? this.rule?.include : undefined;
+    for (const element of changed) {
+      if (element.getAttribute('aria-hidden') === 'true') closed.add(element);
+      else arrived.add(element);
+      if (element.parentNode && (!include || closestAcross(element.parentNode, include))) touched.add(element.parentNode);
+    }
+    // Insertion, removal and visibility changes can all split a sentence several inline
+    // wrappers up. Visit each affected parent once, stopping at its first block. A text
+    // edit alone can't move this boundary. Include rules already rescan their whole scope.
+    for (const node of touched) {
+      if (!(node instanceof Element) || !this.segmenter.flowsWithin(node)) continue;
+      if (this.items.has(node) && this.segmenter.hostOf(node) !== node && !(include && node.matches(include))) {
+        merged.add(node);
+      }
+      if (!include && node.parentNode) touched.add(node.parentNode);
+    }
+    if (closed.size || merged.size) {
+      const stale = (host: Host) => merged.has(host) || (closed.size > 0 && isCovered(host, closed));
+      this.scanning.remove(({ host }) => stale(host));
+      this.dropWhere(stale);
+    }
+  }
+
   private processMutations() {
     if (!this.running || isFullscreen()) return;
     if (this.followNavigation()) return;
-    const { arrived, touched, displaced, detached, editable } = this.tracker.take();
+    const { arrived, touched, displaced, detached, editable, ariaChanged } = this.tracker.take();
     // Forget translations whose source left the page.
     if (detached) {
       this.dropWhere((host) => !host.isConnected);
@@ -979,6 +1046,7 @@ export class PageTranslator {
     this.segmenter.beginPass();
     this.refreshGuard();
     this.removeCopies(arrived);
+    if (ariaChanged?.size || touched.size) this.updateBoundaries(ariaChanged ?? new Set(), arrived, touched);
     for (const element of editable) {
       if (!element.isConnected) continue;
       // An editor holds nothing of ours; what stopped being one is read like anything else.
@@ -1060,8 +1128,11 @@ export class PageTranslator {
     const copies = new Set<Element>();
     for (const element of arrived) {
       if (!element.isConnected) continue;
-      const found = element.localName === TRANSLATION_TAG ? [element] : element.querySelectorAll(TRANSLATION_TAG);
-      for (const copy of found) if (!this.presenter.outputOf(copy) && !isEditable(copy.parentNode!)) copies.add(copy);
+      const selector = `${TRANSLATION_TAG},[${RENDER}]`;
+      if (element.matches(selector) && !this.presenter.outputOf(element) && !isEditable(element.parentNode!)) copies.add(element);
+      for (const copy of element.querySelectorAll(selector)) {
+        if (!this.presenter.outputOf(copy) && !isEditable(copy.parentNode!)) copies.add(copy);
+      }
     }
     if (copies.size > 0) this.tracker.writing(() => copies.forEach((copy) => this.presenter.releaseCopy(copy)));
   }
@@ -1118,6 +1189,7 @@ export class PageTranslator {
     for (const item of this.deferred) this.render(item);
     this.deferred.clear();
     this.scanning.run();
+    this.presenter.resume();
     if (this.titleDeferred) {
       this.titleDeferred = false;
       if (this.active) void this.translateTitle();
@@ -1163,7 +1235,7 @@ export class PageTranslator {
    * mode; when all of them already show a translation they go back to their source.
    * False when there is nothing to do in place, such as text already in the target language.
    */
-  async translateRange(range: Range): Promise<boolean> {
+  async translateRange(range: Range, preview?: Preview): Promise<boolean> {
     if (isFullscreen()) return false;
     const targets = this.locateParagraphs(textNodesIn(range));
     if (targets.length === 0) return false;
@@ -1180,7 +1252,11 @@ export class PageTranslator {
     // started or ended, is newer than this request, which then does nothing.
     if (isFullscreen() || generation !== this.generation) return true;
     if (foreign.length === 0) return false;
-    this.showParagraphs(foreign);
+    this.clearPreview();
+    const items = this.showParagraphs(foreign);
+    if (preview && items.length && this.settings.displayMode === 'translationOnly') {
+      this.preview = { items, show: preview };
+    }
     return true;
   }
 
@@ -1195,7 +1271,7 @@ export class PageTranslator {
       if (!host) return false;
       const items = this.items.get(host) ?? [];
       const item = items.find(({ passage }) => passage.nodes.some((n) => n.contains(node))) ?? (items.length === 1 && items[0]!.passage.fillsHost ? items[0] : undefined);
-      return !!item?.output.element;
+      return !!item?.output.shown || !!item?.previewed;
     });
   }
 
@@ -1237,10 +1313,11 @@ export class PageTranslator {
 
   private showParagraphs(targets: ParagraphTarget[]) {
     this.run();
+    const items: Item[] = [];
     for (const { host, passage, item: known } of targets) {
       // The target may have been found a moment ago, before another request set this paragraph up.
       let item = known ?? this.itemOf(host, passage);
-      if (item?.output.element) continue;
+      if (item?.output.shown || item?.dead) continue;
       // A shadow tree met this way has neither the styles nor anyone watching it yet.
       const root = host.getRootNode();
       if (root instanceof ShadowRoot) this.watchShadowRoot(root);
@@ -1250,12 +1327,19 @@ export class PageTranslator {
       }
       this.untrack(item);
       item.forced = true;
+      items.push(item);
+      if (item.state === 'done' || item.state === 'queued' || item.state === 'loading') {
+        this.render(item);
+        continue;
+      }
       item.state = 'pending';
       void this.enqueue(item);
     }
+    return items;
   }
 
   private hideParagraph(item: Item) {
+    if (this.preview?.items.includes(item)) this.clearPreview();
     item.state = 'skipped';
     item.forced = false;
     if (!this.active) {
@@ -1348,7 +1432,7 @@ export class PageTranslator {
     this.queue.push(item);
     // Shown as on its way from here on: the wait for the page to be read, or for a free slot,
     // would otherwise look as if nothing had happened.
-    this.render(item);
+    if (this.settings.displayMode !== 'translationOnly' || item.output.shown) this.render(item);
     this.scheduleFlush();
     this.scheduleNotify();
   }
@@ -1433,6 +1517,11 @@ export class PageTranslator {
   }
 
   private flush() {
+    // A menu may have closed between queueing the text and sending this batch.
+    if (this.tracker.ariaPending) {
+      if (isFullscreen()) return;
+      this.processMutations();
+    }
     if (!this.maySend()) return;
     const limits = this.batchLimits();
     while (this.running && this.inFlight < MAX_IN_FLIGHT && this.queue.length > 0) {
@@ -1605,6 +1694,28 @@ export class PageTranslator {
 
   // ---- DOM output ----
 
+  private clearPreview() {
+    if (!this.preview) return;
+    this.preview.close?.();
+    for (const item of this.preview.items) item.previewed = false;
+    this.preview = undefined;
+  }
+
+  private retrySelected = () => {
+    document.removeEventListener('selectionchange', this.retrySelected);
+    if (this.preview && !this.preview.items.some(item => this.intersectsSelection(item.passage))) this.clearPreview();
+    for (const item of this.selected) this.render(item);
+    this.selected.clear();
+  };
+
+  private intersectsSelection(passage: Passage): boolean {
+    const root = passage.host.getRootNode() as Document | (ShadowRoot & { getSelection?(): Selection | null });
+    const selection = root.getSelection?.() ?? document.getSelection?.();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+    const range = selection.getRangeAt(0);
+    return passage.nodes.some((node) => range.intersectsNode(node));
+  }
+
   /** Asks for an item to be drawn as it stands when the current task ends. */
   private render(item: Item) {
     if (!this.running || item.dead) return;
@@ -1640,6 +1751,11 @@ export class PageTranslator {
         // The translation goes after the last node. One that has left its host is read again before anything
         // is written by it: that rescan draws it, or lets it go.
         if (nodes[nodes.length - 1]?.parentNode !== host) continue;
+        // A response can win the race with the debounced rescan. Don't even
+        // publish a fallback for content the site no longer displays.
+        if (item.passage.sources?.some(({node, parent, value}) =>
+            node.parentNode !== parent || !host.contains(node) || this.presenter.readText(node) !== value)) continue;
+        if (this.tracker.ariaPending && closestAcross(host, '[aria-hidden="true"]')) continue;
         const shown = item.output.element;
         const inside =
           (fillsHost && inPlayer(host)) || nodes.some(inPlayer) || (!!shown?.isConnected && inPlayer(shown));
@@ -1650,10 +1766,26 @@ export class PageTranslator {
           (translationOnly && view.kind === 'translation' && nodes.some(holdsEditor));
         // Held back, not given up: drawn when the page takes the editor or the player away again.
         if (inside || editing) view = null;
+        if (view?.kind === 'translation' && translationOnly && this.intersectsSelection(item.passage)) {
+          // Assigning Text.data collapses a selection, even when the node itself survives.
+          this.selected.add(item);
+          document.addEventListener('selectionchange', this.retrySelected);
+          continue;
+        }
       }
+      this.selected.delete(item);
       changes.push([item.output, view]);
     }
     this.tracker.writing(() => this.presenter.update(changes));
+    // A manual selection should give an immediate answer even while its Text
+    // cannot safely be changed. The card reuses this request, including its engine.
+    const preview = this.preview;
+    if (preview && !preview.close && preview.items.every(item => item.state === 'done')) {
+      if (preview.items.every(item => this.selected.has(item))) {
+        preview.close = preview.show(preview.items.map(i => i.passage.text).join('\n'), preview.items.map(readableTranslation).join('\n'));
+        for (const item of preview.items) item.previewed = true;
+      } else this.clearPreview();
+    }
     this.gate?.pageChanged();
     this.scheduleNotify();
   };
@@ -1686,7 +1818,7 @@ export class PageTranslator {
     switch (item.state) {
       case 'queued':
       case 'loading':
-        return { kind: 'waiting' };
+        return this.settings.displayMode === 'translationOnly' ? null : { kind: 'waiting' };
       case 'done':
         return { kind: 'translation', value: item.translation ?? '' };
       case 'error':
@@ -1699,9 +1831,11 @@ export class PageTranslator {
   private drop(items: Item[]) {
     if (items.length === 0) return;
     for (const item of items) {
+      if (this.preview?.items.includes(item)) this.clearPreview();
       item.dead = true;
       this.untrack(item);
       this.deferred.delete(item);
+      this.selected.delete(item);
     }
     this.tracker.writing(() => this.presenter.update(items.map((item) => [item.output, null] as const)));
   }

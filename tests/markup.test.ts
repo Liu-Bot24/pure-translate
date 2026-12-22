@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alignedText,
   atomIds,
   escapeAroundMarkup,
   hasMarkup,
@@ -8,6 +9,29 @@ import {
 } from '../src/lib/markup';
 
 const known = (...ids: number[]) => (id: number) => ids.includes(id);
+
+describe('matching translated words to existing Text nodes', () => {
+  const source = 'Start <g1>with <g2>fresh</g2> fruit</g1> today.';
+  const original = ['Start ', 'with ', 'fresh', ' fruit', ' today.'];
+  it('retains the target language spacing between formatting boundaries', () => {
+    expect(alignedText(source, '今天<g1>从<g2>新鲜</g2>水果</g1>开始。', original))
+      .toEqual(['今天', '从', '新鲜', '水果', '开始。']);
+    expect(alignedText('one<x1/>two', 'un <x1></x1> deux', ['one', 'two'])).toEqual(['un ', ' deux']);
+    expect(alignedText('one\ntwo', '甲\n乙', ['one', 'two'])).toEqual(['甲', '乙']);
+  });
+  it.each([
+    '今天从新鲜水果开始。', '今天<g1>从<g2>新鲜</g1>水果</g2>开始。',
+    '今天<g1>从<g2>新鲜</g2>水果</g1>开始。</g1>', '今天<g1>从<g2> </g2>水果</g1>开始。',
+    '今天<g1>从<g2>新鲜</g2>水果</g1>开始。<x3/>', '<g1>从<g2>新鲜</g2>水果</g1>开始。',
+  ])('refuses lossy or ambiguous mappings: %s', value => {
+    expect(alignedText(source, value, original)).toBeNull();
+  });
+  it('does not guess how to distribute unmarked text', () => {
+    expect(alignedText('two words', '两个词', ['two ', 'words'])).toBeNull();
+    expect(alignedText('two\nwords', '两个词', ['two', 'words'])).toBeNull();
+    expect(alignedText('two words', '两个词', ['two\nwords'])).toEqual(['两个词']);
+  });
+});
 
 describe('parsing translations', () => {
   it('builds nested groups and atoms', () => {

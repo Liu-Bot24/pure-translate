@@ -493,16 +493,25 @@ async function onPageState(tabId: number, state: PageState): Promise<void> {
  * Translations showing in the frames of a tab. Only the top frame speaks for the tab, and a
  * paragraph translated by itself inside a frame, a mail body for one, is unknown to it.
  */
-async function frameTranslations(tabId: number): Promise<number> {
+async function frameTranslations(tabId: number) {
+  const counts = { translated: 0, separate: 0 };
   try {
     const results = await browser.scripting.executeScript({
       target: { tabId, allFrames: true },
-      func: () => window.__pureTranslateContext?.countTranslations() ?? 0,
+      func: () => {
+        const live = window.__pureTranslateContext;
+        return { translated: live?.countTranslations() ?? 0, separate: live?.countSeparate?.() ?? 0 };
+      },
     });
-    return results.reduce((sum, { frameId, result }) => sum + (frameId === 0 ? 0 : Number(result) || 0), 0);
+    for (const { frameId, result } of results) {
+      if (!frameId || !result) continue;
+      counts.translated += result.translated;
+      counts.separate += result.separate;
+    }
   } catch {
-    return 0;
+    // A restricted page or a tab that just closed.
   }
+  return counts;
 }
 
 async function sendToTab(tabId: number, message: ContentRequest, frameId?: number): Promise<unknown> {
@@ -515,7 +524,11 @@ async function sendToTab(tabId: number, message: ContentRequest, frameId?: numbe
  */
 async function popupState(tabId: number): Promise<TabState> {
   let state = await getTabState(tabId, true);
-  if (!state.active) state = { ...state, translated: state.translated + (await frameTranslations(tabId)) };
+  if (state.available) {
+    const frames = await frameTranslations(tabId);
+    state = { ...state, translated: state.translated + (state.active ? 0 : frames.translated),
+      separate: state.separate + frames.separate };
+  }
   return { ...state, usage: await usageOf(tabId) };
 }
 
@@ -594,7 +607,7 @@ async function toggleTab(tabId: number): Promise<void> {
  */
 async function switchDisplay(tabId: number): Promise<void> {
   const state = await getTabState(tabId);
-  if (!state.active && state.translated === 0 && (await frameTranslations(tabId)) === 0) return;
+  if (!state.active && state.translated === 0 && (await frameTranslations(tabId)).translated === 0) return;
   const settings = await loadSettings();
   const url = (await browser.tabs.get(tabId)).url ?? '';
   const displayMode = resolveSettings(settings, url).displayMode === 'bilingual' ? 'translationOnly' : 'bilingual';

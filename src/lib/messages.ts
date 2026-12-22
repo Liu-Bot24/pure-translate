@@ -90,6 +90,8 @@ export interface PageState {
   failed: number;
   /** Paragraphs that have a translation to show, whether the whole page is translated or not. */
   translated: number;
+  /** Completed translations that can be read without changing the page's layout. */
+  separate: number;
   lastError: string;
   context: ContextResult['status'] | 'pending' | 'none';
   contextSummary: string;
@@ -104,12 +106,21 @@ export const IDLE_PAGE_STATE: PageState = {
   done: 0,
   failed: 0,
   translated: 0,
+  separate: 0,
   lastError: '',
   context: 'none',
   contextSummary: '',
   language: '',
   fullscreen: false,
 };
+
+export interface ReadingEntry {
+  id: number;
+  source: string;
+  translation: string;
+  reason: 'layout' | 'structure';
+  lang: string;
+}
 
 /** What the page in a tab has cost so far, frames and cards included. */
 export interface Usage {

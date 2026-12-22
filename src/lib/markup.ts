@@ -86,3 +86,44 @@ export function escapeAroundMarkup(input: string): string {
   }
   return output + escapeHtml(input.slice(position));
 }
+
+/** In-place rendering cannot move or invent nodes. Compare raw tokens before the
+ * permissive parser can repair a missing closing tag or discard a stray one. */
+export function alignedText(source: string, translated: string, originals: readonly string[]): string[] | null {
+  const split = (input: string) => {
+    const words: string[] = [];
+    const tags: string[] = [];
+    let start = 0;
+    for (const m of input.matchAll(TOKEN_RE)) {
+      words.push(input.slice(start, m.index));
+      tags.push(m[3] ? 'x' + m[3] : m[1] + 'g' + m[2]);
+      start = m.index + m[0].length;
+    }
+    words.push(input.slice(start));
+    return { words, tags };
+  };
+  const from = split(source);
+  const to = split(translated);
+  if (from.tags.length !== to.tags.length || from.tags.some((tag, i) => tag !== to.tags[i])) return null;
+  const clean = (text: string) => text.trim().replace(/[ \t\n\r\f]+/g, ' ');
+  const result: string[] = [];
+  for (let i = 0; i < from.words.length; ++i) {
+    const raw = from.words[i]!;
+    const text = to.words[i]!;
+    if (/<\/?[gx]\d/i.test(text)) return null;
+    if (!raw.trim() && !text.trim()) continue;
+    if (!raw.trim() || !text.trim()) return null;
+    // A single Text can itself contain line breaks. Only split at explicit breaks
+    // when the source really has distinct runs on either side.
+    const one = clean(raw) === clean(originals[result.length] ?? '');
+    const before = one ? [raw] : raw.trim().split(/\n+/);
+    const after = one ? [text] : text.trim().split(/\n+/);
+    if (before.length !== after.length) return null;
+    for (let j = 0; j < before.length; j++) {
+      const word = after[j]!;
+      if (!word.trim() || clean(before[j]!) !== clean(originals[result.length] ?? '')) return null;
+      result.push(word);
+    }
+  }
+  return result.length === originals.length ? result : null;
+}

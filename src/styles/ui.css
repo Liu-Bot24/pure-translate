@@ -238,6 +238,11 @@ body.popup { width: 340px; }
 .pop-progress .track { flex: 1; height: 3px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
 .pop-progress .fill { display: block; height: 100%; background: var(--accent-fill); transition: width .2s; }
 .pop-note { color: var(--muted); font-size: 12px; }
+.reading { padding-bottom: 10px; }
+.reading > .pop-note { padding: 0 8px; }
+.reading-item { gap: 8px; padding: 12px; overflow-wrap: anywhere; user-select: text; }
+.reading-source { color: var(--muted); font-size: 12px; }
+.reading-text { white-space: pre-wrap; font-size: 15px; line-height: 1.6; }
 .pop-error { color: var(--danger); background: var(--danger-soft); border-radius: 8px; padding: 6px 8px; font-size: 12px; overflow-wrap: anywhere; max-height: 68px; overflow-y: auto; }
 .pop-row { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .pop-row > label, .pop-row > .label { flex: none; width: 66px; color: var(--muted); }

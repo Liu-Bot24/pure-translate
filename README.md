@@ -2,7 +2,7 @@
 
 # 纯净翻译
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.3) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.3) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.3) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.3)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.4) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.4) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.4) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.4)
 
 ![纯净翻译](assets/promotional/pure-translate-1200x510-zh.png)
 
@@ -37,7 +37,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 
 - **整页翻译**：按 `Alt+A` 或在右键菜单里一键翻译，再按一次恢复原文。
 - **双语对照**：原文译文对照，或只看译文，按 `Alt+W` 随时切换。
-- **选中翻译**：选中文字按 `Alt+S`，在原位翻译所在段落。
+- **选中翻译**：选中文字按 `Alt+S`，翻译所在段落。仅显示译文时先在浮窗查看，取消选区后再原位显示。
 - **输入框翻译**：写完按 `` Alt+` ``（Mac 为 `` Option+` ``）直接换成译文，快捷键可以自定义。
 - **悬停翻译**：按住按键，指到哪段就翻译哪段。
 - **图片翻译**：右键图片，在旁边显示图中文字的译文，需要配置能识别图片的模型。
@@ -45,7 +45,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 
 ### 阅读不打扰
 
-- **保留排版**：链接、加粗、斜体、行内代码和小图标都留在原来的位置。
+- **保留排版**：仅显示译文时，链接、加粗、斜体、行内代码和小图标留在原位。若文字会被裁切或链接无法准确对应，页面保留原文，点扩展图标里的「单独查看」即可阅读译文、定位原段。
 - **边读边译**：滚动到哪里翻译到哪里，长页面和无限滚动同样流畅。
 - **避开视频**：自动识别播放器，全屏时不出现任何浮层。
 - **译文样式**：11 种样式，颜色、大小和 CSS 都能调整。

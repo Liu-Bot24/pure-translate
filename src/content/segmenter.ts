@@ -1,5 +1,5 @@
-import { isTranslatableText } from '../lib/text-filter';
-import { TRANSLATION_TAG, type Host, type Part, type Passage } from './model';
+import { isControlLabel, isTranslatableText } from '../lib/text-filter';
+import { TRANSLATION_TAG, isShortLabel, type Host, type Part, type Passage, type SourceText } from './model';
 import { OVERLAY_TAG } from './overlay';
 import { parentAcross } from './player-boundary';
 
@@ -23,6 +23,8 @@ export interface Segmenter {
   beginPass(): void;
   /** This element starts paragraphs of its own (as opposed to flowing within its parent's text). */
   startsPassages(element: Element): boolean;
+  /** An inline wrapper can start or stop dividing its parent when its children change. */
+  flowsWithin(element: Element): boolean;
   /** Nearest element at or above node that starts passages; null when something left alone or ignored is met first;
       the shadow root when none is met inside a shadow tree. */
   hostOf(node: Node): Host | null;
@@ -39,8 +41,6 @@ const MAX_PARTS = 24;
 const ICON_HEIGHT = 32;
 /** A longer alt describes a picture; an emoji with joiners stays below this. */
 const EMOJI_ALT_LENGTH = 12;
-const LABEL_LENGTH = 24;
-const LABEL_WORDS = 4;
 
 // What an element is to the text around it.
 const SKIP = 0; // contributes nothing, divides nothing
@@ -60,6 +60,7 @@ interface Info {
   style: CSSStyleDeclaration | null;
   /** An inline element that starts passages: it holds something that divides, or a shadow root. */
   own?: boolean;
+  control?: boolean;
   keepsNewlines?: boolean;
   /** Weight, slant and colour of the text. */
   look?: string;
@@ -71,16 +72,16 @@ const SKIPPED = fixed(SKIP, '');
 /** Skipped, yet sitting within a sentence: its paragraph is the one around it. */
 const ASIDE = fixed(SKIP, '');
 const WALLED = fixed(WALL, 'block');
+const SKIPPED_FRAME = fixed(WALL, 'block');
 const LINE_BREAK = fixed(BREAK, '');
 const AN_ATOM = fixed(ATOM, 'inline');
 const SOME_WORDS = fixed(WORDS, 'inline');
 const AN_IMAGE = fixed(IMAGE, 'inline');
-// Out of the text for now only (aria-hidden, visibility): what is added below them may be scanned once they show.
+// visibility can be overridden by a descendant. aria-hidden applies to the entire subtree.
 const UNSEEN = fixed(SKIP, '');
 const A_VOID = fixed(VOID, 'inline');
 const HIDDEN_VOID = fixed(VOID, 'inline');
 const HIDDEN_WALL = fixed(WALL, 'block');
-const FOR_NOW = new Set([UNSEEN, HIDDEN_VOID, HIDDEN_WALL]);
 
 // Local names: lowercase in the HTML, SVG and MathML namespaces alike.
 const UNRENDERED = new Set([
@@ -89,7 +90,7 @@ const UNRENDERED = new Set([
 ]);
 const ANNOTATION = new Set(['rt', 'rp', 'wbr']);
 const LEFT_ALONE = new Set([
-  ...['input', 'textarea', 'select', 'option', 'optgroup', 'meter', 'progress'],
+  ...['option', 'optgroup', 'meter', 'progress'],
   ...['video', 'audio', 'canvas', 'svg', 'map', 'iframe', 'frame', 'embed', 'object', 'hr'],
 ]);
 const FORMULA_TAGS = new Set(['math', 'mjx-container']);
@@ -101,6 +102,18 @@ const PHRASE = new Set([
 ]);
 const SITE_FRAME = new Set(['nav', 'header', 'footer']);
 const MAIN_CONTENT = 'main, article, [role="main"]';
+const CONTROL_ROLES = new Set([
+  'button', 'option', 'tab', 'radio', 'checkbox', 'switch', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem',
+]);
+
+function isControl(element: Element): boolean {
+  const tag = element.localName;
+  return (
+    tag === 'button' || tag === 'summary' ||
+    (tag === 'label' && (element.hasAttribute('for') || !!element.querySelector('input,select,textarea'))) ||
+    CONTROL_ROLES.has(element.getAttribute('role') ?? '')
+  );
+}
 
 const classed = (names: string): RegExp => new RegExp(`(?:^|\\s)(?:${names})(?:\\s|$)`);
 const SCREEN_READER_ONLY = classed(
@@ -172,7 +185,9 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
     // The effective value: inherited, switched off by contenteditable=false, on everywhere under designMode.
     if (policy.excluded(element) || (element as HTMLElement).isContentEditable) return WALLED;
-    if (SITE_FRAME.has(tag) && policy.contentOnly() && !element.closest(MAIN_CONTENT)) return WALLED;
+    if (SITE_FRAME.has(tag) && policy.contentOnly() && !element.closest(MAIN_CONTENT)) {
+      return concealed || verbatim ? WALLED : SKIPPED_FRAME;
+    }
 
     const style = getComputedStyle(element);
     const display = style.display;
@@ -184,12 +199,16 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       return UNSEEN;
     }
     const inline = INLINE_LEVEL.test(display);
+    // A control between two runs of text must stay between them, even inside an inline wrapper.
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') return WALLED;
     if (alone) return inline ? A_VOID : WALLED;
-    if (formula) return inline ? AN_ATOM : WALLED;
-    if (verbatim) return inline ? SOME_WORDS : WALLED;
     if (concealed) return inline ? HIDDEN_VOID : HIDDEN_WALL;
+    if (formula) return inline ? AN_ATOM : WALLED;
+    if (verbatim) return inline && !isControl(element) ? SOME_WORDS : WALLED;
     if (tag === 'img') return inline ? AN_IMAGE : WALLED;
     if (isIcon(element, style)) return inline ? A_VOID : WALLED;
+    // A logical paragraph boundary only. Leave the control's display and hit area to the page.
+    if (isControl(element)) return { kind: BLOCK, display, style, control: true };
     // A translation placed beside a box that is turned over or around would not be turned with it, so the box
     // gets its own passage and the translation goes inside. Google turns a result's title over twice this way.
     const turned = inline && INLINE_BOX.test(display) && turns(style);
@@ -238,6 +257,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   let text = '';
   let pieces: string[] = [];
   let slots: Slot[] = [];
+  let sources: SourceText[] = [];
   let live = 0;
   /** Counts what went into the payload: words and atoms. */
   let content = 0;
@@ -250,14 +270,19 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   let afterBox = false;
   let first: Node | null = null;
   let last: Node | null = null;
+  // An icon and its wrapper stay on the page. In particular do not shrink their host,
+  // or put a translation after a trailing icon just because it contributes no words.
+  let decoration = false;
 
   function reset(): void {
     text = '';
     pieces = [];
     slots = [];
+    sources = [];
     live = content = textGap = payloadGap = 0;
     spaced = beforeBox = afterBox = false;
     first = last = null;
+    decoration = false;
   }
 
   const wider = (gap: number, by: number): number => (by === SPACE ? gap || SPACE : gap >= NEWLINE ? 3 : NEWLINE);
@@ -297,6 +322,10 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   function addText(node: Text, parent: Info): void {
     const data = policy.readText(node);
     if (data === '') return;
+    if (data.trim()) {
+      const link = node.parentElement?.closest('a') ?? null;
+      sources.push({ node, parent: node.parentNode!, value: data, link, href: link?.getAttribute('href') ?? null });
+    }
     if (!data.includes('\n') || !keepsNewlines(parent)) return addCollapsed(data);
     let line = 0;
     for (const words of data.split('\n')) {
@@ -337,7 +366,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
     if (words !== '') standApart(words);
     settlePayload();
-    slots.push({ part: { element, atom: true, media }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
+    slots.push({ part: { element, atom: true, media, words }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
     live++;
     content++;
     spaced = false;
@@ -375,9 +404,33 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     );
   }
 
+  /** Only suppress the artificial spaces between boxes when the whole heading consists
+      of individually wrapped letters. Real spaces are still read from text nodes. */
+  function splitLetters(host: Element): boolean {
+    if (!/^h[1-6]$/.test(host.localName) || host.childElementCount < 3) return false;
+    let count = 0;
+    for (const child of host.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE && !policy.readText(child as Text).trim()) continue;
+      if (!(child instanceof HTMLElement)) return false;
+      if (child.localName === TRANSLATION_TAG) continue;
+      if (child.localName !== 'span' || child.hasAttribute('role') || child.hasAttribute('tabindex') ||
+          child.hasAttribute('onclick') || child.childNodes.length !== 1 || !(child.firstChild instanceof Text) ||
+          !/^\p{L}$/u.test(policy.readText(child.firstChild))) return false;
+      const info = classify(child);
+      const s = info.style;
+      if (info.kind !== INLINE || info.display !== 'inline-block' || !s ||
+          s.marginLeft !== '0px' || s.marginRight !== '0px' || s.paddingLeft !== '0px' || s.paddingRight !== '0px') return false;
+      count++;
+    }
+    return count >= 3;
+  }
+
   /** Reads an element that flows within the text. */
-  function flow(element: Element, info: Info, parent: Info): void {
+  function flow(element: Element, info: Info, parent: Info, letter = false): void {
     switch (info.kind) {
+      case VOID:
+        decoration = true;
+        return;
       case BREAK:
         return gap(NEWLINE);
       case ATOM:
@@ -391,7 +444,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       default:
         return;
     }
-    const box = info.display.startsWith('inline-');
+    const box = !letter && info.display.startsWith('inline-');
     const outer = beforeBox;
     if (box) beforeBox = true;
     let group: Slot | null = null;
@@ -422,8 +475,11 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
   }
 
-  function finish(host: Host, sameLine: boolean, fillsHost: boolean, passages: Passage[]): void {
-    if (text.length >= policy.minLength() && isTranslatableText(text)) {
+  function finish(host: Host, sameLine: boolean, fillsHost: boolean, passages: Passage[], control: boolean): void {
+    // A flex control often wraps its label in a blockified span.
+    const option = () => control || (host instanceof Element && host.localName === 'span' &&
+      !!host.parentElement && isControl(host.parentElement));
+    if (text.length >= policy.minLength() && (isTranslatableText(text) || (isControlLabel(text) && option()))) {
       const parts = new Map<number, Part>();
       const kept = slots.filter((slot) => slot.open >= 0);
       const only = kept.length === 1 ? kept[0] : undefined;
@@ -439,12 +495,13 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       const nodes: Node[] = [];
       for (let node = first; node; node = node === last ? null : node.nextSibling) {
         const ours = node.nodeType === Node.ELEMENT_NODE && OURS.has((node as Element).localName);
-        if (node.nodeType === Node.TEXT_NODE || (node.nodeType === Node.ELEMENT_NODE && !ours)) nodes.push(node);
+        if (node.nodeType === Node.TEXT_NODE) nodes.push(node);
+        else if (node.nodeType === Node.ELEMENT_NODE && !ours && classify(node as Element).kind !== VOID) nodes.push(node);
       }
-      const label = text.length <= LABEL_LENGTH && !text.includes('\n') && text.split(' ').length <= LABEL_WORDS;
+      const label = isShortLabel(text);
       // trimEnd: a group without words may have left the space written ahead of it.
       const payload = slots.length > 0 ? pieces.join('').trimEnd() : text;
-      passages.push({ host, nodes, text, payload, parts, envelope, fillsHost, sameLine: sameLine || label });
+      passages.push({ host, nodes, sources, text, payload, parts, envelope, fillsHost: fillsHost && !decoration, sameLine: sameLine || label });
     }
     reset();
   }
@@ -464,11 +521,19 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       return info.kind === BLOCK || (info.kind === INLINE && startsOwn(element, info));
     },
 
+    flowsWithin: (element) => classify(element).kind === INLINE,
+
     hostOf(node) {
+      let link: Element | null = null;
       for (let at: Node | null = node; at; at = at.parentNode) {
         if (at.nodeType === Node.ELEMENT_NODE) {
-          const info = classify(at as Element);
-          if (info.kind === BLOCK || (info.kind === INLINE && startsOwn(at as Element, info))) return at as Element;
+          const element = at as Element;
+          const info = classify(element);
+          if (info.kind === BLOCK || (info.kind === INLINE && startsOwn(element, info))) return element;
+          // An explicitly requested link can stand on its own. canScan still blocks automatic
+          // navigation scans, including new links added while that one is being translated.
+          if (info === SKIPPED_FRAME) return link;
+          if (info.kind === INLINE && element.localName === 'a' && element.hasAttribute('href')) link = element;
           // What sits within a sentence is passed through; what divides it or is not displayed has no paragraph.
           if (info.kind === WALL || info === SKIPPED) return null;
         } else if (at.nodeType === Node.DOCUMENT_FRAGMENT_NODE) {
@@ -488,7 +553,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       let allowed = true;
       for (let at = parentAcross(host); at; at = parentAcross(at)) {
         const info = classify(at);
-        if (FOR_NOW.has(info)) continue;
+        if (info === UNSEEN && at.getAttribute('aria-hidden') !== 'true') continue;
         if (info.kind !== BLOCK && info.kind !== INLINE) allowed = false;
         else if (info.scannable === undefined) above.push(info);
         else allowed = info.scannable;
@@ -505,7 +570,9 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       const root = element ? element.shadowRoot : null;
       const info = classify(element ?? (host as ShadowRoot).host);
       if (info.kind !== BLOCK && info.kind !== INLINE) return { passages, children };
-      const sameLine = element !== null && FLEX_OR_GRID.test(info.display);
+      const control = element !== null && !!info.control;
+      const sameLine = control || (element !== null && FLEX_OR_GRID.test(info.display));
+      const letters = element !== null && splitLetters(element);
       if (root && descend) {
         policy.shadow(root);
         children.push(root);
@@ -521,10 +588,10 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
           const child = classify(node as Element);
           if (divides(node as Element, child)) {
             divided = true;
-            finish(host, sameLine, false, passages);
+            finish(host, sameLine, false, passages, control);
             if (descend && child.kind !== WALL) children.push(node as Element);
           } else {
-            flow(node as Element, child, info);
+            flow(node as Element, child, info, letters);
           }
         }
         if (content > before) {
@@ -532,7 +599,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
           last = node;
         }
       }
-      finish(host, sameLine, !divided, passages);
+      finish(host, sameLine, !divided, passages, control);
       return { passages, children };
     },
 

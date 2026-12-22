@@ -3,7 +3,7 @@ import { decodeEntities } from '../src/lib/providers/entities';
 import { parseLlmReply } from '../src/lib/providers/llm';
 import { chatCompletionsUrl, modelsUrl } from '../src/lib/providers/openai';
 import { canonicalJson, FREE_POOL, normalizeHost, siteMatches } from '../src/lib/settings';
-import { hasOwnScript, isTranslatableText, sameText, scriptLanguage, scriptVerdict } from '../src/lib/text-filter';
+import { hasOwnScript, isControlLabel, isTranslatableText, sameText, scriptLanguage, scriptVerdict } from '../src/lib/text-filter';
 import { chunkTexts } from '../src/lib/translation-service';
 
 describe('entities', () => {
@@ -53,6 +53,16 @@ describe('site matching', () => {
 });
 
 describe('text filters', () => {
+  it('keeps compound control labels separate from the general prose filter', () => {
+    for (const label of ['Yes/No', 'On/Off', 'SIGN-IN', 'auto-save', '7-day', '24-hours']) {
+      expect(isControlLabel(label)).toBe(true);
+      expect(isTranslatableText(label)).toBe(false);
+    }
+    for (const other of ['API/URL', 'wxt-dev', 'src/main.ts', 'auto-changelog', 'log-symbols', '341 B/s', 'sha-256']) {
+      expect(isControlLabel(other)).toBe(false);
+    }
+  });
+
   it('skips handles, links and numbers but keeps prose', () => {
     expect(isTranslatableText('@elonmusk')).toBe(false);
     expect(isTranslatableText('https://example.com/a')).toBe(false);

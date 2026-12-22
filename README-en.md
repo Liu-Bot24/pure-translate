@@ -2,7 +2,7 @@
 
 # Pure Translate
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.3) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.3) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.3) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.3)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.4) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.4) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.4) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.4)
 
 ![Pure Translate](assets/promotional/pure-translate-1200x510-en.png)
 
@@ -37,7 +37,7 @@ No video or PDF translation, and no accounts. Free out of the box, and ready for
 
 - **Whole pages**: press `Alt+A` or use the context menu, then press again for the original.
 - **Bilingual view**: read both languages or only the translation, switching with `Alt+W`.
-- **Selections**: select text and press `Alt+S` to translate its paragraph in place.
+- **Selections**: select text and press `Alt+S` to translate its paragraph. In translation-only mode, a card shows the result until you clear the selection.
 - **Input fields**: `` Alt+` `` (`` Option+` `` on Mac, customizable) replaces typed text.
 - **Hover**: hold a key to translate the paragraph under the pointer.
 - **Images**: right-click an image to see the text in it translated alongside, with a model that reads images.
@@ -45,7 +45,7 @@ No video or PDF translation, and no accounts. Free out of the box, and ready for
 
 ### Read without distraction
 
-- **Layout kept**: links, bold, italics, inline code and small icons stay where they were.
+- **Layout kept**: in translation-only mode, links, emphasis, inline code and small icons stay in place. If text would be clipped or links cannot be matched reliably, open the extension popup to read the translation separately and locate the original.
 - **Translated as you read**: long pages and infinite scrolling translate as you scroll.
 - **Clear of video**: players are detected, and nothing floats over fullscreen.
 - **Appearance**: 11 styles with adjustable color, size and CSS.

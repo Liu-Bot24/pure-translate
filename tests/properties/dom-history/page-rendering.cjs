@@ -133,7 +133,8 @@ function twins(env, n) {
   const items = Array.from({ length: count }, (_, index) => {
     const span = host.appendChild(document.createElement('span'));
     span.textContent = 'same ' + n;
-    return { passage: passage(host, span), output: { element: index === translated ? document.createElement('aside') : null } };
+    const element = index === translated ? document.createElement('aside') : null;
+    return { passage: passage(host, span), output: { element, shown: element ? { kind: 'translation' } : null } };
   });
   const control = Object.create(load('src/content/page-translator').PageTranslator.prototype);
   control.segmenter = { beginPass() {}, hostOf: () => host };

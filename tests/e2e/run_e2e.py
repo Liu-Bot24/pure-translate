@@ -1,7 +1,7 @@
 """Browser checks for what unit tests cannot see: the extension loaded into a real Chromium.
 
 Usage: python tests/e2e/run_e2e.py [extension dir] [group ...]
-Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold.
+Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership.
 No group runs all of them.
 The extension dir defaults to .output/chrome-mv3 (run `pnpm build` first).
 
@@ -22,7 +22,10 @@ from playwright.sync_api import sync_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ARGS = sys.argv[1:]
 EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.join(ROOT, ".output", "chrome-mv3")
-GROUPS = [a for a in ARGS if not os.path.isdir(a)] or ["ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage", "language", "turned", "hold"]  # cost revisits a page spa wants unread
+GROUPS = [a for a in ARGS if not os.path.isdir(a)] or [
+    "ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage",
+    "language", "turned", "hold", "controls", "aria", "layout", "inplace", "layout-guard", "rich", "ownership",
+]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
 # paragraphs of some 400 each.
@@ -280,7 +283,7 @@ class Model(BaseHTTPRequestHandler):
             texts = json.loads(user)
             requests_log.append({"type": "translate", "texts": texts, "system": system, "at": time.time(), **self.credentials()})
             time.sleep(delays["translate"])
-            content = json.dumps(["译:" + t[:12] for t in texts], ensure_ascii=False)
+            content = json.dumps([mock_replies.get(t, "译:" + t[:12]) for t in texts], ensure_ascii=False)
         # Token counts the way a real service reports them: four characters a token, roughly.
         usage = {"prompt_tokens": (len(system) + len(user)) // 4, "completion_tokens": max(1, len(content) // 4)}
         body = json.dumps({"choices": [{"message": {"content": content}}], "usage": usage}).encode("utf-8")
@@ -299,6 +302,7 @@ def serve(handler):
 
 
 results = []
+mock_replies = {}
 
 
 def check(name, ok, detail=""):
@@ -455,7 +459,10 @@ def group_ui(env):
 
     mark = len(requests_log)
     env.command("cycle-display", page)
-    page.wait_for_function("document.querySelectorAll('[data-pt-only]').length >= 3", timeout=5000)
+    page.wait_for_function("""['p1','p2','p3'].every(id => {
+        const p = document.getElementById(id);
+        return p.childNodes.length === 1 && p.firstChild.data?.startsWith('译:');
+    })""", timeout=5000)
     check("快捷键切换显示方式: 已翻译的页面换成仅译文, 不重新请求", not translate_requests(mark), f"请求={len(translate_requests(mark))}")
     env.command("cycle-display", page)
     page.wait_for_timeout(1500)
@@ -884,13 +891,17 @@ def group_cost(env):
     page.bring_to_front()
     env.set_active(page, True)
     page.wait_for_function(done, timeout=20000)
-    page.wait_for_timeout(800)
+    # The title settles one second after the paragraphs. Compare the popup
+    # to a complete log, not a snapshot taken just before the title request.
+    page.wait_for_function("document.title.startsWith('译:')", timeout=8000)
     read = readings(mark)
     sent = [r for r in translate_requests(mark) if any(t in COST for t in r["texts"])]  # the title goes by itself
     check("有段落要翻译: 读一次页面, 而且在第一批段落送出之前", len(read) == 1 and bool(sent) and read[0]["at"] <= sent[0]["at"],
           f"读页面={len(read)}, 段落请求={len(sent)}")
     check("有段落要翻译: 段落请求带着这次读到的摘要", bool(sent) and all("SUMMARY-" in r["system"] for r in sent))
     spent = requests_log[mark:]
+    check("本页标题只单独翻译一次",
+          sum(r.get("texts") == ["Harbour notes"] for r in spent) == 1)
     popup = env.popup(page)
     popup.wait_for_timeout(700)
     usage = popup.inner_text("#usage") if popup.locator("#usage").count() else ""
@@ -1632,7 +1643,11 @@ def group_large(env):
 def group_turned(env):
     print("== 翻转的元素")
     # Turned over an odd number of times between the translation and the page: shown upside down or mirrored.
-    upside_down = """() => [...document.querySelectorAll('pt-translation')].map((el) => {
+    upside_down = """() => {
+      const title = document.querySelector('#title');
+      const outputs = [...document.querySelectorAll('pt-translation')];
+      if (title.firstChild.data?.startsWith('译:')) outputs.push(title);
+      return outputs.map((el) => {
         let turns = 0;
         for (let n = el; n; n = n.parentElement) {
             const style = getComputedStyle(n);
@@ -1640,8 +1655,9 @@ def group_turned(env):
             if (m.d < 0) turns++;
             if (style.rotate !== 'none') turns++;
         }
-        return [el.parentElement.id || el.parentElement.localName, turns % 2 === 1];
-    })"""
+        return [el === title ? title.id : el.parentElement.id || el.parentElement.localName, turns % 2 === 1];
+      });
+    }"""
     for mode in ["bilingual", "translationOnly"]:
         env.settings(alwaysSites=["127.0.0.1"], displayMode=mode)
         page = env.open("/turned", 1000, 800)
@@ -1650,7 +1666,7 @@ def group_turned(env):
         title = [flipped for parent, flipped in shown if parent == "title"]
         check(f"翻转的元素({mode}): 谷歌结果标题的译文正着显示", title == [False], shown)
         check(f"翻转的元素({mode}): 只是挪了位置的行内块仍和句子一起翻译",
-              page.evaluate("() => !document.querySelector('#moved pt-translation') && !!document.querySelector('#mixed > pt-translation, #mixed pt-translation')"))
+              page.evaluate("() => !document.querySelector('#moved pt-translation') && !document.querySelector('#moved').textContent.includes('译:') && document.querySelector('#mixed').textContent.includes('译:')"))
         page.close()
 
 
@@ -1668,13 +1684,35 @@ def launch(playwright, profile, base, model, language="zh-CN"):
 
 
 def main():
+    # Imported groups must share the same page registry, model log and check results.
+    sys.modules.setdefault("run_e2e", sys.modules[__name__])
+    from controls_review import group_controls_review
+    from aria_review import group_aria_review
+    from layout_review import group_layout_review
+    from in_place import group_in_place
+    from layout_guard import group_layout_guard, REPLIES
+    from rich_text import group_rich, REPLIES as RICH_REPLIES
+    from ownership import group_ownership
+
     site, model = serve(Site), serve(Model)
     runners = {"ui": group_ui, "fullscreen": group_fullscreen, "frames": group_frames, "context": group_context, "cost": group_cost,
                "spa": group_spa, "hold": group_hold, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language, "turned": group_turned}
+    runners["controls"] = group_controls_review
+    runners["aria"] = group_aria_review
+    runners["layout"] = group_layout_review
+    runners["inplace"] = group_in_place
+    runners["layout-guard"] = group_layout_guard
+    runners["rich"] = group_rich
+    runners["ownership"] = group_ownership
     with sync_playwright() as p:
         env = launch(p, tempfile.mkdtemp(prefix="pt-e2e-"), f"http://127.0.0.1:{site}", model)
         context, options = env.context, env.options
         for name in GROUPS:
+            mock_replies.clear()
+            if name == "layout-guard":
+                mock_replies.update(REPLIES)
+            if name == "rich":
+                mock_replies.update(RICH_REPLIES)
             try:
                 runners[name](env)
             except Exception as error:  # a broken step is a failed check, and the other groups still run

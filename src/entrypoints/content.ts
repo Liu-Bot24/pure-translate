@@ -7,7 +7,7 @@ import { PageTranslator } from '@/content/page-translator';
 import { createPlayerBoundary } from '@/content/player-boundary';
 import { ParagraphHotkey } from '@/content/paragraph-hotkey';
 import { SelectionTranslator } from '@/content/selection';
-import type { BackgroundRequest, ContentRequest, FrameInit } from '@/lib/messages';
+import type { BackgroundRequest, ContentRequest, FrameInit, ReadingEntry } from '@/lib/messages';
 import { resolveSettings, scopedPatch, startsByItself } from '@/lib/rules';
 import { loadSettings, normalizeHost, onSettingsChanged, saveSettings } from '@/lib/settings';
 import { scriptLanguage } from '@/lib/text-filter';
@@ -20,7 +20,13 @@ const FULLSCREEN_RECHECK_MS = 3000;
 declare global {
   interface Window {
     /** Set while a live copy of this script runs here; an orphan from a reload reads as invalid. */
-    __pureTranslateContext?: { readonly isValid: boolean; countTranslations(): number };
+    __pureTranslateContext?: {
+      readonly isValid: boolean;
+      countTranslations(): number;
+      countSeparate(): number;
+      readingEntries(): ReadingEntry[];
+      locateReading(id: number): boolean;
+    };
   }
 }
 
@@ -33,7 +39,10 @@ export default defineContentScript({
   async main(ctx) {
     // The background may inject this script into tabs opened before install; never run twice.
     if (window.__pureTranslateContext?.isValid) return;
-    const live = { get isValid() { return ctx.isValid; }, countTranslations: () => 0 };
+    const live: NonNullable<Window['__pureTranslateContext']> = {
+      get isValid() { return ctx.isValid; },
+      countTranslations: () => 0, countSeparate: () => 0, readingEntries: () => [], locateReading: () => false,
+    };
     window.__pureTranslateContext = live;
 
     const isTop = window === window.top;
@@ -96,6 +105,9 @@ export default defineContentScript({
       guard,
     );
     if (!isTop) live.countTranslations = () => translator.countShown();
+    if (!isTop) live.countSeparate = () => translator.state.separate;
+    live.readingEntries = () => translator.readingEntries();
+    live.locateReading = (id) => translator.locateReading(id);
     const selection = new SelectionTranslator(settings, guard);
     const input = new InputTranslator(settings);
     const hotkey = new ParagraphHotkey(settings, translator);
@@ -195,7 +207,7 @@ export default defineContentScript({
     const translateSelection = async (text?: string) => {
       const range = selection.pageRange();
       // Fields and text with no paragraph to sit in still get an answer, in the card.
-      if (range && (await translator.translateRange(range))) onSelectionChange();
+      if (range && (await translator.translateRange(range, (source, answer) => selection.previewParagraph(source, answer)))) onSelectionChange();
       else selection.translateCurrent(text);
     };
 

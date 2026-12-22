@@ -201,6 +201,14 @@ export function isTranslatableText(text: string): boolean {
   return ABBREVIATION_RE.test(word) || HYPHENATED_WORD_RE.test(word);
 }
 
+/** Exceptions for standalone UI choices only. A slash or hyphen alone is not sufficient:
+    a button can just as easily contain a path, a repository name or a package identifier. */
+const CONTROL_LABEL = /^(?:yes\/no|on\/off|true\/false|light\/dark|show\/hide|month\/year|am\/pm|sign-in|sign-out|opt-in|opt-out|read-only|auto-save|real-time|built-in|self-hosted|\d{1,3}-(?:day|hour|minute|week|month|year|step|click|factor)s?)$/i;
+
+export function isControlLabel(text: string): boolean {
+  return CONTROL_LABEL.test(text);
+}
+
 const fold = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
 
 export function sameText(a: string, b: string): boolean {

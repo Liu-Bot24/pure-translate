@@ -8,6 +8,8 @@ export interface PageChanges {
   detached: boolean;
   /** Elements whose contenteditable attribute was set, changed or removed. */
   editable: Set<Element>;
+  /** Elements that switched into or out of aria-hidden="true". */
+  ariaChanged: Set<Element>;
 }
 
 export interface ChangeTracker {
@@ -15,6 +17,7 @@ export interface ChangeTracker {
   watch(root: ShadowRoot): void;
   add(element: Element): void;
   readonly pending: boolean;
+  readonly ariaPending: boolean;
   /** Reads what the page did up to this moment, without handing it over. */
   flush(): void;
   /** Runs our own writes: what the page did before them is read first, and their text edits are nobody else's. */
@@ -29,7 +32,8 @@ const WATCHED: MutationObserverInit = {
   childList: true,
   characterData: true,
   // Only these attributes, so that other attribute churn on the page costs nothing.
-  attributeFilter: ['contenteditable', 'slot'],
+  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'href'],
+  attributeOldValue: true,
   subtree: true,
 };
 
@@ -52,6 +56,8 @@ export function createChangeTracker(options: {
   let touched = new Set<Node>();
   let displaced = new Set<Element>();
   let editable = new Set<Element>();
+  let ariaChanged = new Set<Element>();
+  let ariaMenus = new WeakSet<Element>();
   let detached = false;
 
   /** True when the records held something of the page's doing. */
@@ -68,8 +74,21 @@ export function createChangeTracker(options: {
         continue;
       }
       if (type === 'attributes') {
-        if (record.attributeName === 'slot') touched.add(target.parentNode ?? target);
-        else editable.add(target as Element);
+        const element = target as Element;
+        if (record.attributeName === 'href') {
+          if (element.localName !== 'a' || element.getAttribute('href') === record.oldValue) continue;
+          touched.add(element);
+        } else if (record.attributeName === 'aria-hidden') {
+          // Menus can keep their box and all their nodes when opened. Repeated writes, empty
+          // decorations and SVG icons don't need a visibility scan.
+          if ((record.oldValue === 'true') === (element.getAttribute('aria-hidden') === 'true')) continue;
+          if (element.closest('svg')) continue;
+          if (!element.shadowRoot && (!element.firstChild ||
+              (element.firstChild === element.lastChild && element.firstElementChild?.localName === 'svg'))) continue;
+          ariaChanged.add(element);
+          ariaMenus.add(element);
+        } else if (record.attributeName === 'slot') touched.add(target.parentNode ?? target);
+        else editable.add(element);
         found = true;
         continue;
       }
@@ -111,13 +130,19 @@ export function createChangeTracker(options: {
     touched = new Set();
     displaced = new Set();
     editable = new Set();
+    ariaChanged = new Set();
     detached = false;
   }
 
   return {
     start: (root) => observer.observe(root, WATCHED),
     watch: (root) => observer.observe(root, WATCHED),
-    add: (element) => void arrived.add(element),
+    add(element) {
+      // An opening animation may release visibility or display after aria-hidden changed.
+      // Only those menus need to split the surrounding paragraph again at actual reveal.
+      if (ariaMenus.has(element)) ariaChanged.add(element);
+      else arrived.add(element);
+    },
     flush,
     writing(write) {
       flush();
@@ -125,16 +150,23 @@ export function createChangeTracker(options: {
       if (collect(observer.takeRecords(), true)) options.changed();
     },
     get pending() {
-      return detached || arrived.size > 0 || touched.size > 0 || displaced.size > 0 || editable.size > 0;
+      return detached || arrived.size > 0 || touched.size > 0 || displaced.size > 0 || editable.size > 0 || ariaChanged.size > 0;
+    },
+    get ariaPending() {
+      return ariaChanged.size > 0;
     },
     take() {
       collect(observer.takeRecords());
-      const changes = { arrived: connected(arrived), touched: connected(touched), displaced, detached, editable };
+      const changes = {
+        arrived: connected(arrived), touched: connected(touched), displaced, detached, editable,
+        ariaChanged: connected(ariaChanged),
+      };
       reset();
       return changes;
     },
     stop() {
       observer.disconnect();
+      ariaMenus = new WeakSet();
       reset();
     },
   };

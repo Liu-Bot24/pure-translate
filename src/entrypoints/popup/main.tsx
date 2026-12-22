@@ -12,6 +12,7 @@ import { AUTHOR_LINK, EngineSelect, Icon, LanguageSelect, Segmented, Select, Swi
 import { useSettings } from '@/ui/hooks';
 import { Key, keyLabel, UNDO_KEY, useBrowserShortcuts } from '@/ui/shortcuts';
 import { labelOptions, t, uiLocale } from '@/lib/i18n';
+import { Reading } from './reading';
 
 const POLL_MS = 500;
 
@@ -62,6 +63,7 @@ function App() {
   const { settings, update } = useSettings();
   const [tab, setTab] = useState<{ id: number; url: string } | null>(null);
   const [state, setState] = useState<TabState>({ ...IDLE_PAGE_STATE, available: false });
+  const [reading, setReading] = useState(false);
   const browserKeys = useBrowserShortcuts();
 
   const refresh = useCallback(async (tabId: number) => {
@@ -87,7 +89,15 @@ function App() {
     return () => clearInterval(timer);
   }, [tab, state.active, state.done, state.failed, state.total, state.context]);
 
+  // A layout check can finish a frame after the last translated item.
+  useEffect(() => {
+    if (!tab || !state.available || !state.translated || reading) return;
+    const timer = window.setTimeout(() => void refresh(tab.id), POLL_MS);
+    return () => clearTimeout(timer);
+  }, [tab, state.available, state.translated, settings?.displayMode, reading]);
+
   if (!settings) return null;
+  if (reading && tab) return <Reading tabId={tab.id} close={() => setReading(false)} />;
   const url = tab?.url ?? '';
   const host = safeHost(url);
   const effective = resolveSettings(settings, url);
@@ -159,6 +169,11 @@ function App() {
           </button>
 
           {nothingToDo && <div class="pop-note">{t('当前内容无需翻译。')}</div>}
+          {state.separate > 0 && !state.fullscreen && (
+            <button id="open-reader" type="button" class="btn sm" onClick={() => setReading(true)}>
+              {t('单独查看 {n} 段译文', { n: state.separate })}
+            </button>
+          )}
           {!state.active && state.translated > 0 && (
             <div class="pop-progress">
               <span class="grow">{t('已单独翻译 {n} 段', { n: state.translated })}</span>

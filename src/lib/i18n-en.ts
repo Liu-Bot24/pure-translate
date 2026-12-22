@@ -5,6 +5,13 @@
  */
 export const EN = {
   纯净翻译: 'Pure Translate',
+  '单独查看 {n} 段译文': 'Read {n} {n:translation|translations} separately',
+  '这些段落保留了网页原文，以免影响排版或操作。': 'These passages were left intact to preserve layout or interactions.',
+  '页面内容已变化，请重新查看。': 'Page content changed. Please reopen the list.',
+  返回翻译设置: 'Back to translation settings',
+  定位原文: 'Show on page',
+  '空间不足': 'Limited space',
+  '保留原有结构': 'Original structure preserved',
 
   // Language
   跟随浏览器: 'Browser default',
@@ -211,7 +218,8 @@ export const EN = {
   '相对原文的百分比。': 'Percent of the original.',
   预览: 'Preview',
   '自定义 CSS': 'Custom CSS',
-  '应用到所有网站。用 pt-translation 选择器选中译文。': 'Applies to every site. Select translations with pt-translation.',
+  '双语译文用 pt-translation，原位译文整段用 [data-pt-render]。后者直接作用于网页元素，建议只改颜色和文字装饰。':
+    'Use pt-translation for bilingual text and [data-pt-render] for whole passages translated in place. The latter affects page elements directly, so prefer colors and text decorations.',
   作用于所有网站译文的样式规则: 'Style rules for translations on every site',
 
   // Smart context

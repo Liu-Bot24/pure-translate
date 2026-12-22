@@ -1,11 +1,17 @@
 import { type MarkupNode, parseMarkup } from '../lib/markup';
-import { HIDE_ATTRIBUTE, type Passage, TRANSLATION_TAG } from './model';
+import { type Passage, TRANSLATION_TAG } from './model';
+import { headingRow, type HeadingRow } from './translation-layout';
+import { planText, TextWrites, type TextWrite } from './text-projection';
+import { InPlaceStyles, RENDER, SIZE, type Decoration } from './in-place-styles';
+import { LayoutGuard, measureLayout, type ClipCache } from './layout-guard';
 
 export interface Appearance {
   language: { code: string; rtl?: boolean };
   style: string;
   translationOnly: boolean;
   fontScale: number;
+  color?: string;
+  custom?: boolean;
 }
 
 export type View =
@@ -14,10 +20,15 @@ export type View =
   | { kind: 'error'; label: string; detail: string };
 
 export interface Output {
+  /** The presentation, independent of whether it requires a separate element. */
+  readonly shown: View | null;
+  readonly connected: boolean;
+  readonly separate: 'layout' | 'structure' | null;
+  /** Only for handling DOM placement, removal and copies. */
   readonly element: HTMLElement | null;
   passage: Passage;
-  /** A rescan found the same passage, possibly with other nodes. Source this output hid and that is no longer
-      in the passage comes back. Shows up in the DOM with the next update. */
+  /** A rescan found the same words, possibly in other nodes. Previous writes are
+      reconciled against the new source identities in the next update. */
   rebind(passage: Passage): void;
 }
 
@@ -26,50 +37,36 @@ export interface Presenter {
   /** null removes the element and restores the source. One call may hold thousands of changes. */
   update(changes: Iterable<readonly [Output, View | null]>): void;
   outputOf(element: Element): Output | undefined;
-  /** A node's text as the page wrote it, also while emptied by us. */
+  /** A node's text as the page wrote it, even while we display a translation. */
   readText(node: Text): string;
   /** The page wrote this text node: what it holds now is all there is to it. */
   pageEdited(node: Text): void;
-  /** A translation the page copied along with its own markup: taken out, and the source copied with it shown.
-      One that is the only readable form of what was copied stays. */
+  /** Remove copies of our markup without touching text supplied by the site. */
   releaseCopy(element: Element): void;
-}
-
-type Styled = Element & ElementCSSInlineStyle;
-
-/** What a host looked like before it was collapsed. */
-interface Metrics {
-  host: Styled;
-  fontSize: number;
-  lineHeight: string;
-  /** Whether the page had a style attribute on it, empty or not. */
-  styled: boolean;
-  /** Our custom properties: the value we set, and the declaration of that name the page itself had inline. */
-  spacing: [name: string, ours: string, pageValue: string, pagePriority: string][];
+  resume(): void;
 }
 
 class State implements Output {
   element: HTMLElement | null = null;
-  /** What the element holds, and whether that includes media. */
+  direct: TextWrite[] | null = null;
+  separate: Output['separate'] = null;
+  rejected: string | null = null;
+  unstyled: string | null = null;
+  get connected(): boolean {
+    if (this.separate) return this.passage.host.isConnected;
+    return this.direct ? this.direct.every(({ node }) => node.isConnected) : !!this.element?.isConnected;
+  }
+  /** What is displayed, including translations without an element. */
   shown: View | null = null;
-  media = false;
   /** Rebound to a passage whose copied elements differ. */
   stale = false;
-  /** Source nodes this output hides, and the passage they were taken from. */
-  hidden: (Element | Text)[] = [];
-  hiddenFor: Passage | null = null;
-  metrics: Metrics | null = null;
-  sizing = '';
-  /** Where the output goes as the page stands at the write, see slotOf and wholeHost: both can change under it. */
-  slot: string | null = null;
-  whole: Styled | null = null;
-
   constructor(
     public passage: Passage,
     readonly onRetry: () => void,
   ) {}
 
   rebind(passage: Passage): void {
+    if (this.passage.nodes[0] !== passage.nodes[0]) this.unstyled = this.rejected = null;
     this.stale ||= !sameSources(passage, this.passage);
     this.passage = passage;
   }
@@ -78,6 +75,7 @@ class State implements Output {
 /** True when a translation is built from the same elements for both passages, whatever their nodes are. */
 function sameSources(a: Passage, b: Passage): boolean {
   if (a.envelope !== b.envelope || a.parts.size !== b.parts.size) return false;
+  if (a.sources?.some((run, i) => run.href !== b.sources?.[i]?.href)) return false;
   for (const [id, part] of a.parts) {
     const other = b.parts.get(id);
     if (other?.element !== part.element || other.atom !== part.atom || other.media !== part.media) return false;
@@ -94,27 +92,6 @@ function slotOf(passage: Passage): string | null {
   return null;
 }
 
-/**
- * The host that is collapsed as a whole, if this passage is shown that way in translation-only display. Not a
- * shadow host: its children are rendered inside its shadow tree, where collapsing the host would take the
- * translation along or miss the source, so there the source nodes are hidden one by one.
- */
-function wholeHost({ host, fillsHost }: Passage, slot: string | null): Styled | null {
-  return fillsHost && host.nodeType === 1 && slot === null && !hasShadow(host as Element) ? (host as Styled) : null;
-}
-
-/** The browser lets an extension see a closed shadow root as well. */
-function hasShadow(element: Element): boolean {
-  if (element.shadowRoot) return true;
-  const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?(element: Element): ShadowRoot | null } } }).chrome?.dom;
-  return element instanceof HTMLElement && !!dom?.openOrClosedShadowRoot?.(element);
-}
-
-function hasMedia(passage: Passage): boolean {
-  for (const part of passage.parts.values()) if (part.media) return true;
-  return false;
-}
-
 function sameView(a: View | null, b: View): boolean {
   if (a?.kind !== b.kind) return false;
   if (b.kind === 'translation') return b.value === (a as typeof b).value;
@@ -127,20 +104,11 @@ function setAttribute(element: Element, name: string, value: string | null): voi
   else element.setAttribute(name, value);
 }
 
-/** Removes a style attribute that our edits left empty. Reading it first is needed: Chromium writes the attribute
-    lazily after style edits, and removing it before that leaves `style=""` behind. */
-function dropEmptyStyle(element: Element): void {
-  if (element.getAttribute('style') === '') element.removeAttribute('style');
-}
-
 function neutralize(element: Element): void {
   for (const name of element.getAttributeNames()) {
-    if (name === 'id' || name === HIDE_ATTRIBUTE || name.startsWith('on')) element.removeAttribute(name);
+    if (name === 'id' || name === RENDER || name === SIZE || name.startsWith('on')) element.removeAttribute(name);
   }
 }
-
-/** On a translation that is the only readable form of its source: that source is text we emptied. */
-const ALONE = 'data-pt-alone';
 
 /** Elements that would run, load or take input a second time, and our own: never part of a copy. */
 const LIVE =
@@ -164,7 +132,7 @@ function copy(source: Element, deep: boolean): Element | null {
   return clone;
 }
 
-function renderTranslation(passage: Passage, value: string, media: boolean): Node {
+function renderTranslation(passage: Passage, value: string): Node {
   const { parts, envelope } = passage;
   const placed = new Set<number>();
   /** Appends the copy and returns it; where an element is left out, what belongs inside goes to the parent. */
@@ -186,7 +154,7 @@ function renderTranslation(passage: Passage, value: string, media: boolean): Nod
         continue;
       }
       // An atom is copied once, however the translator repeated or wrapped it.
-      if (!placed.has(node.id) && (media || !part.media)) put(parent, part.element, true);
+      if (!placed.has(node.id) && !part.media) put(parent, part.element, true);
       placed.add(node.id);
       build(children, parent);
     }
@@ -205,32 +173,13 @@ function renderTranslation(passage: Passage, value: string, media: boolean): Nod
   return top;
 }
 
-function renderView(passage: Passage, view: View, media: boolean): Node {
-  if (view.kind === 'translation') return renderTranslation(passage, view.value, media);
+function renderView(passage: Passage, view: View): Node {
+  if (view.kind === 'translation') return renderTranslation(passage, view.value);
   if (view.kind === 'waiting') return document.createElement('pt-spinner');
   const error = document.createElement('pt-error');
   error.textContent = view.label;
   error.title = view.detail;
   return error;
-}
-
-function measure(host: Styled): Metrics {
-  const style = getComputedStyle(host);
-  // The style map keeps `auto` and percentages, where getComputedStyle would freeze them at today's pixels.
-  const map = host.computedStyleMap();
-  const styled = host.hasAttribute('style');
-  return {
-    host,
-    fontSize: parseFloat(style.fontSize),
-    lineHeight: style.lineHeight,
-    styled,
-    spacing: (['margin', 'padding'] as const).map((property) => {
-      const name = `--pt-${property}`;
-      const pageValue = styled ? host.style.getPropertyValue(name) : '';
-      const pagePriority = pageValue ? host.style.getPropertyPriority(name) : '';
-      return [name, String(map.get(property) ?? style[property]), pageValue, pagePriority];
-    }),
-  };
 }
 
 function place(element: HTMLElement, { host, nodes, fillsHost }: Passage): void {
@@ -242,166 +191,135 @@ function place(element: HTMLElement, { host, nodes, fillsHost }: Passage): void 
   if (last?.parentNode && last.nextSibling !== element) last.parentNode.insertBefore(element, last.nextSibling);
 }
 
-export function createPresenter(appearance: () => Appearance): Presenter {
+/** Each output is in exactly one of three places: the original Text nodes, an
+ * extension element, or the separate reader. No CSS rule hides page content. */
+export function createPresenter(appearance: () => Appearance, redraw?: (output: Output) => void): Presenter {
   const outputs = new WeakMap<Element, State>();
-  /** Text we emptied, with what it held. */
-  const originals = new WeakMap<Text, string>();
-  /** Elements hidden by us, as opposed to copies the page made of such. */
-  const hiding = new WeakSet<Element>();
-
-  const onClick = (event: Event): void => {
-    const state = outputs.get(event.currentTarget as Element);
-    if (state?.shown?.kind !== 'error') return;
-    event.preventDefault();
-    event.stopPropagation();
-    state.onRetry();
-  };
-
-  function hide(node: Element | Text): void {
-    if (node.nodeType === 1) {
-      (node as Element).setAttribute(HIDE_ATTRIBUTE, '');
-      hiding.add(node as Element);
-    } else if ((node as Text).data !== '') {
-      originals.set(node as Text, (node as Text).data);
-      (node as Text).data = '';
-    }
-  }
-
-  function reveal(node: Element | Text, metrics: Metrics | null): void {
-    if (node.nodeType === 1) {
-      (node as Element).removeAttribute(HIDE_ATTRIBUTE);
-      hiding.delete(node as Element);
-      if (node !== metrics?.host) return;
-      // Back to the page's own declarations, unless the page has written others since: ours never carry a priority.
-      const { style } = metrics.host;
-      let emptied = false;
-      for (const [name, ours, pageValue, pagePriority] of metrics.spacing) {
-        if (style.getPropertyValue(name) !== ours || style.getPropertyPriority(name) !== '') continue;
-        if (pageValue) {
-          style.setProperty(name, pageValue, pagePriority);
-        } else {
-          style.removeProperty(name);
-          emptied = true;
-        }
-      }
-      if (emptied && !metrics.styled) dropEmptyStyle(metrics.host);
-      return;
-    }
-    const text = originals.get(node as Text);
-    originals.delete(node as Text);
-    // Anything but the emptiness we left is newer text of the page.
-    if (text === undefined || (node as Text).data !== '') return;
-    (node as Text).data = text;
-  }
-
-  /** Hides the source of a passage shown translation-only, and brings back what is no longer to be hidden. */
-  function conceal(state: State, only: boolean, measured: Metrics | null): void {
-    const passage = only ? state.passage : null;
-    if (state.hiddenFor === passage) return;
-    const host = passage && state.whole;
-    const isSource = (node: Node): node is Element | Text => node.nodeType === 1 || node.nodeType === 3;
-    const wanted = !passage ? [] : host ? [host] : passage.nodes.filter(isSource);
-    const keep = new Set<Node>(wanted);
-    for (const node of state.hidden) if (!keep.has(node)) reveal(node, state.metrics);
-    for (const node of wanted) hide(node);
-    if (measured) {
-      for (const [name, ours] of measured.spacing) measured.host.style.setProperty(name, ours);
-      state.metrics = measured;
-    } else if (!host) {
-      state.metrics = null;
-    }
-    state.hidden = wanted;
-    state.hiddenFor = passage;
-  }
+  const writes = new TextWrites();
+  const styles = new InPlaceStyles();
+  const guard = redraw && new LayoutGuard((output) => {
+    const state = output as State;
+    if (state.shown?.kind !== 'translation' || !state.direct?.every(edit => writes.owns(edit))) return;
+    // Give natural text one chance before falling back. Do not retry the same
+    // decoration on every rescan of the same passage.
+    if (state.unstyled !== state.shown.value && styles.hasDecoration(state)) state.unstyled = state.shown.value;
+    else state.rejected = state.shown.value;
+    redraw(output);
+  });
 
   function createElement(state: State): HTMLElement {
     const element = document.createElement(TRANSLATION_TAG);
-    element.setAttribute('translate', 'no');
-    element.addEventListener('click', onClick);
+    setAttribute(element, 'translate', 'no');
+    element.addEventListener('click', event => {
+      if (state.shown?.kind !== 'error' || state.element !== element) return;
+      event.preventDefault();
+      event.stopPropagation();
+      state.onRetry();
+    });
     outputs.set(element, state);
     return element;
   }
 
+  function clear(state: State) {
+    if (state.element) {
+      outputs.delete(state.element);
+      state.element.remove();
+      state.element = null;
+    }
+    if (state.direct) {
+      guard?.forget(state);
+      styles.remove(state);
+      writes.restore(state.direct);
+      state.direct = null;
+    }
+    state.separate = null;
+    state.shown = null;
+  }
+
+  function beside(state: State, view: View, row: HeadingRow | null, look: Appearance) {
+    if (!state.element) clear(state);
+    const element = (state.element ??= createElement(state));
+    setAttribute(element, 'lang', look.language.code);
+    setAttribute(element, 'dir', look.language.rtl ? 'rtl' : 'auto');
+    setAttribute(element, 'data-pt-style', look.style);
+    setAttribute(element, 'data-pt-inline', state.passage.sameLine && !row ? '' : null);
+    setAttribute(element, 'data-pt-row', row);
+    setAttribute(element, 'slot', slotOf(state.passage));
+    if (state.stale || !sameView(state.shown, view)) {
+      element.replaceChildren(renderView(state.passage, view));
+      state.shown = view;
+      state.stale = false;
+    }
+    place(element, state.passage);
+  }
+
+  type Plan =
+    | { state: State; kind: 'remove' }
+    | { state: State; kind: 'beside'; view: View; row: HeadingRow | null }
+    | { state: State; kind: 'separate'; view: View; reason: 'layout' | 'structure' }
+    | { state: State; kind: 'direct'; view: View; edits: TextWrite[]; keep: boolean;
+        decoration: Decoration | null; baseline: ReturnType<typeof measureLayout> };
+
+  function prepare(state: State, view: View | null, look: Appearance, clips: ClipCache): Plan {
+    if (!view) return { state, kind: 'remove' };
+    const passage = state.passage;
+    if (!look.translationOnly || view.kind !== 'translation') {
+      const row = view.kind === 'translation' ? headingRow(passage, state.element) : null;
+      return { state, kind: 'beside', view, row };
+    }
+    if (state.rejected === view.value) return { state, kind: 'separate', view, reason: 'layout' };
+    const edits = planText(passage, view.value);
+    if (!edits) return { state, kind: 'separate', view, reason: 'structure' };
+    const keep = !!state.direct && edits.length === state.direct.length && state.direct.every((edit, i) =>
+      writes.owns(edit) && edit.node === edits[i]!.node && edit.translation === edits[i]!.translation);
+    return {
+      state, kind: 'direct', view, edits, keep,
+      decoration: state.unstyled === view.value ? null : styles.measure(state, look),
+      baseline: guard && !keep ? measureLayout(state, clips) : null,
+    };
+  }
+
   return {
+    resume: () => guard?.resume(),
     open: (passage, onRetry) => new State(passage, onRetry),
 
     update(changes) {
       const look = appearance();
-      const batch: [State, View | null, Metrics | null][] = [];
-      // Every style read comes before the first write, so the batch costs one style pass.
-      for (const [output, view] of changes) {
-        const state = output as State;
-        if (view) {
-          state.slot = slotOf(state.passage);
-          state.whole = wholeHost(state.passage, state.slot);
-        }
-        const host = look.translationOnly && view?.kind === 'translation' ? state.whole : null;
-        batch.push([state, view, host && state.metrics?.host !== host ? measure(host) : null]);
-      }
-      for (const [state, view, measured] of batch) {
-        if (!view) {
-          if (state.element) {
-            outputs.delete(state.element);
-            state.element.remove();
-          }
-          state.element = state.shown = null;
-          state.sizing = '';
-          conceal(state, false, null);
+      // No interleaved layout reads, including when the whole page changes mode.
+      const clips: ClipCache = new Map();
+      const plans = Array.from(changes, ([output, view]) => prepare(output as State, view, look, clips));
+      for (const plan of plans) {
+        const { state } = plan;
+        if (plan.kind === 'beside') {
+          beside(state, plan.view, plan.row, look);
           continue;
         }
-        const { passage } = state;
-        const element = (state.element ??= createElement(state));
-        setAttribute(element, 'lang', look.language.code);
-        setAttribute(element, 'dir', look.language.rtl ? 'rtl' : 'auto');
-        setAttribute(element, 'data-pt-style', look.style);
-        setAttribute(element, 'data-pt-inline', passage.sameLine ? '' : null);
-        setAttribute(element, 'slot', state.slot);
-
-        const only = look.translationOnly && view.kind === 'translation';
-        const media = only && hasMedia(passage);
-        if (state.stale || state.media !== media || !sameView(state.shown, view)) {
-          element.replaceChildren(renderView(passage, view, media));
-          state.shown = { ...view };
-          state.media = media;
-          state.stale = false;
+        if (plan.kind !== 'direct' || !plan.keep) clear(state);
+        if (plan.kind === 'separate') {
+          state.separate = plan.reason;
+          state.shown = plan.view;
+        } else if (plan.kind === 'direct') {
+          if (!plan.keep) {
+            if (!writes.apply(plan.edits)) continue;
+            state.direct = plan.edits;
+          }
+          state.shown = plan.view;
+          styles.apply(state, plan.decoration, look);
+          if (plan.baseline) guard?.watch(state, plan.baseline);
+          else guard?.changed(state);
         }
-
-        conceal(state, only, measured);
-        setAttribute(element, ALONE, state.hidden.some((node) => node.nodeType === 3) ? '' : null);
-        const { metrics } = state;
-        const sizing = metrics
-          ? `font-size:${(metrics.fontSize * look.fontScale) / 100}px!important;line-height:${metrics.lineHeight}!important`
-          : '';
-        if (sizing !== state.sizing) {
-          element.style.cssText = sizing;
-          dropEmptyStyle(element);
-          state.sizing = sizing;
-        }
-        place(element, passage);
       }
     },
 
     outputOf: (element) => outputs.get(element),
-
-    readText: (node) => node.data || originals.get(node) || '',
-
-    pageEdited: (node) => void originals.delete(node),
+    readText: node => writes.read(node),
+    pageEdited: node => writes.edited(node),
 
     releaseCopy(element) {
-      // Only what carries our marks: the tag's name alone could be anyone's.
-      if (outputs.has(element) || element.getAttribute('translate') !== 'no' || !element.hasAttribute('data-pt-style')) return;
-      if (element.hasAttribute(ALONE)) return;
-      const parent = element.parentElement;
-      element.remove();
-      if (!parent) return;
-      for (const hidden of [parent, ...parent.children]) {
-        if (!hidden.hasAttribute(HIDE_ATTRIBUTE) || hiding.has(hidden)) continue;
-        hidden.removeAttribute(HIDE_ATTRIBUTE);
-        const { style } = hidden as Styled;
-        if (!style.getPropertyValue('--pt-margin') && !style.getPropertyValue('--pt-padding')) continue;
-        style.removeProperty('--pt-margin');
-        style.removeProperty('--pt-padding');
-        dropEmptyStyle(hidden);
+      if (element.localName !== TRANSLATION_TAG) {
+        styles.releaseCopy(element);
+      } else if (!outputs.has(element) && element.getAttribute('translate') === 'no' && element.hasAttribute('data-pt-style')) {
+        element.remove();
       }
     },
   };

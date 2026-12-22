@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { requireFixture } = require('./fixture.cjs');
 
 function passage(host, node, parts = new Map()) {
-  return { host, nodes: [node], text: 'same', payload: parts.size ? '<g1>same</g1>' : 'same', parts, envelope: null, fillsHost: false, sameLine: false };
+  const sources = node.nodeType === 3 ? [{ node, parent: host, value: node.data, link: null, href: null }] : [];
+  return { host, nodes: [node], sources, text: 'same', payload: parts.size ? '<g1>same</g1>' : 'same', parts, envelope: null, fillsHost: false, sameLine: false };
 }
 
 function presenter(load, translationOnly = false) {
@@ -113,7 +114,9 @@ function clearedSource({ load, document, mount, scope }, n) {
   };
   if (tracker.writing) tracker.writing(hide);
   else { hide(); notify(records.splice(0)); }
-  requireFixture(text.data === '', 'the extension did not empty the source');
+  // The historical renderer cleared the Text. The current one writes a nonempty
+  // translation. In both cases the site now explicitly writes the empty string.
+  requireFixture(text.data === '' || text.data === 'translation ' + n, 'the renderer did not change the source');
   text.data = '';
   notify([{ type: 'characterData', target: text, oldValue: '' }]);
   renderer.update([[output, null]]);
