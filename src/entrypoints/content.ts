@@ -1,11 +1,13 @@
 import { browser } from 'wxt/browser';
 import { defineContentScript } from '#imports';
+import { allowedToSend, childAt, frameAllowed, frameAllowsRequest } from '@/content/dispatch';
 import { FloatingButton } from '@/content/floating-button';
 import { InputTranslator } from '@/content/input-translate';
 import { deepActiveElement, isFullscreen, isFullscreenElsewhere, setFullscreenElsewhere } from '@/content/overlay';
 import { PageTranslator } from '@/content/page-translator';
 import { createPlayerBoundary } from '@/content/player-boundary';
 import { ParagraphHotkey } from '@/content/paragraph-hotkey';
+import { documentOptedOut } from '@/content/source-policy';
 import { SelectionTranslator } from '@/content/selection';
 import type { BackgroundRequest, ContentRequest, FrameInit, ReadingEntry } from '@/lib/messages';
 import { resolveSettings, scopedPatch, startsByItself } from '@/lib/rules';
@@ -69,8 +71,7 @@ export default defineContentScript({
     // Declared ahead of the engine, whose state reports start and stop them.
     let watchdog: number | undefined;
     let selectionWatched = false;
-    const applySettings = () => {
-      const effective = resolveSettings(stored, pageUrl);
+    const applySettings = (effective = resolveSettings(stored, pageUrl)) => {
       translator.updateSettings(effective);
       selection.updateSettings(effective);
       input.updateSettings(effective);
@@ -91,7 +92,7 @@ export default defineContentScript({
       },
       () => {
         // A site that swaps pages without loading keeps this script; the new address may fall
-        // under other rules. A frame goes by the tab's address as it was when the frame loaded.
+        // under other rules. A frame also rechecks the tab address before dispatch.
         if (!isTop) return;
         pageUrl = location.href;
         applySettings();
@@ -103,13 +104,14 @@ export default defineContentScript({
         }
       },
       guard,
+      () => autoStarted || !isTop,
     );
     if (!isTop) live.countTranslations = () => translator.countShown();
     if (!isTop) live.countSeparate = () => translator.state.separate;
     live.readingEntries = () => translator.readingEntries();
     live.locateReading = (id) => translator.locateReading(id);
-    const selection = new SelectionTranslator(settings, guard);
-    const input = new InputTranslator(settings);
+    const selection = new SelectionTranslator(settings, guard, translator);
+    const input = new InputTranslator(settings, translator);
     const hotkey = new ParagraphHotkey(settings, translator);
     const floating = isTop
       ? new FloatingButton(settings, {
@@ -204,16 +206,68 @@ export default defineContentScript({
         return language;
       }));
 
-    const translateSelection = async (text?: string) => {
+    // The page translator follows navigation while running. Selection and
+    // input translation can also be the only active features on a SPA.
+    const refreshAddress = (address: string | undefined) => {
+      if (!address || address === pageUrl) return;
+      pageUrl = address;
+      applySettings();
+    };
+    const onIdleNavigation = () => {
+      if (!translator.translating) refreshAddress(location.href);
+    };
+    const navigation = isTop ? (window as unknown as { navigation?: EventTarget }).navigation : undefined;
+    navigation?.addEventListener('navigatesuccess', onIdleNavigation);
+    if (isTop) window.addEventListener('popstate', onIdleNavigation);
+
+    // Check the embedder before scanning or mounting even a waiting mark.
+    // A later stop wins over an outstanding parent response.
+    let frameRun = 0;
+    let frameRequested = false;
+    const startFrame = async () => {
+      frameRequested = true;
+      const run = ++frameRun;
+      if (isTinyFrame() || documentOptedOut()) return;
+      const allowed = await frameAllowed();
+      if (run === frameRun && ctx.isValid) translator.setActive(allowed);
+    };
+
+    const translateSelection = async () => {
+      if (!isTop && !await frameAllowed(true)) return;
       const range = selection.pageRange();
       // Fields and text with no paragraph to sit in still get an answer, in the card.
-      if (range && (await translator.translateRange(range, (source, answer) => selection.previewParagraph(source, answer)))) onSelectionChange();
-      else selection.translateCurrent(text);
+      if (range && (await translator.translateRange(range, (source, answer, valid) => selection.previewParagraph(source, answer, valid)))) onSelectionChange();
+      else selection.translateCurrent();
     };
 
     const listener = (raw: unknown, _sender: unknown, sendResponse: (response: unknown) => void) => {
       const message = raw as ContentRequest;
       switch (message.type) {
+        case 'checkChild': {
+          const child = childAt(message.path);
+          if (!child) return false;
+          refreshAddress(isTop ? location.href : message.topUrl);
+          sendResponse(ctx.isValid && translator.allowsFrame(child, message.explicit));
+          return false;
+        }
+        case 'frameScopeChanged':
+          // The parent may receive storage changes after a cross-site child.
+          // Never reactivate a tab that the user has since stopped.
+          if (!isTop && frameRequested) void startFrame();
+          return false;
+        case 'checkDispatch':
+          if (!isTop) {
+            void frameAllowsRequest(message.id).then(ok => {
+              if (ok === undefined || !ctx.isValid) return sendResponse(false);
+              refreshAddress(message.topUrl);
+              if (!ok) translator.restore();
+              sendResponse(ok && allowedToSend(message.id));
+            });
+            return true;
+          }
+          onIdleNavigation();
+          sendResponse(ctx.isValid && allowedToSend(message.id));
+          return false;
         case 'getState':
           // Only the top frame speaks for the tab.
           if (!isTop) return false;
@@ -225,13 +279,20 @@ export default defineContentScript({
           sendResponse(translator.state);
           return false;
         case 'setState':
-          if (message.active && !isTop && isTinyFrame()) return false;
+          if (!isTop && message.active) {
+            void startFrame();
+            return false;
+          }
+          frameRequested = false;
+          frameRun++;
           // A change asked for from outside is the user's; the echo of our own state is not one.
           if (message.active !== translator.state.active) autoStarted = false;
           translator.setActive(message.active);
           sendResponse(true);
           return false;
         case 'restore':
+          frameRequested = false;
+          frameRun++;
           translator.restore();
           sendResponse(true);
           return false;
@@ -247,7 +308,7 @@ export default defineContentScript({
           return false;
         case 'translateSelection':
           // The shortcut reaches every frame; only the one holding the focus has the user's selection.
-          if (message.text !== undefined || ownsFocus()) void translateSelection(message.text);
+          if (message.fromMenu || ownsFocus()) void translateSelection();
           return false;
         case 'translateImage':
           selection.translateImage(message.src);
@@ -258,8 +319,18 @@ export default defineContentScript({
     // Something may have gone fullscreen between the first question and this script starting to listen.
     if (!isTop) void askFullscreen();
     const stopWatchingSettings = onSettingsChanged((next) => {
+      const checkFrames = frameRequested || (isTop && translator.active && window.length > 0);
+      const prev = checkFrames ? resolveSettings(stored, pageUrl) : undefined;
       stored = next;
-      applySettings();
+      const current = resolveSettings(stored, pageUrl);
+      const changed = prev && (prev.range !== current.range || prev.include !== current.include || prev.exclude !== current.exclude);
+      // Updating an active translator normally restarts it synchronously.
+      // Wait for the embedder's permission before even adding a placeholder.
+      if (changed && !isTop) translator.setActive(false);
+      applySettings(current);
+      if (!changed) return;
+      if (isTop) void send({ type: 'frameScopeChanged' });
+      else void startFrame();
     });
 
     // Reading isInvalid notices a reloaded or removed extension, so no dead buttons stay behind.
@@ -277,6 +348,8 @@ export default defineContentScript({
 
     ctx.onInvalidated(() => {
       clearInterval(watchdog);
+      navigation?.removeEventListener('navigatesuccess', onIdleNavigation);
+      if (isTop) window.removeEventListener('popstate', onIdleNavigation);
       // The page comes first: extension APIs may already be gone at this point.
       clearTimeout(selectionTimer);
       selectionWatched = false;
@@ -308,12 +381,12 @@ export default defineContentScript({
       // The page's language is only worked out where a rule depends on it; the popup asks for it otherwise.
       const language = settings.autoAction === 'language' && settings.autoLangs.length > 0 ? await knowLanguage() : '';
       // Telling the page's language took a moment; a translation the user started meanwhile stays theirs.
-      if (startsByItself(settings, language) && !translator.state.active) {
+      if (startsByItself(settings, language) && !translator.state.active && !documentOptedOut()) {
         autoStarted = true;
         translator.setActive(true);
       }
-    } else if (!isTinyFrame() && frame?.active) {
-      translator.setActive(true);
+    } else if (frame?.active && !frameRun) {
+      void startFrame();
     }
   },
 });

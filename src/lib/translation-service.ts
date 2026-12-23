@@ -45,6 +45,8 @@ export interface Meter {
 export interface Control {
   /** Aborted once nobody wants the answer: what has not been sent by then is not sent. */
   signal?: AbortSignal;
+  /** Recheck in the originating document after queuing and before each network attempt. */
+  validate?: () => Promise<boolean>;
   meter?: Meter;
   /** Where the request comes from, for the usage log; one without is not logged. */
   stage?: UsageStage;
@@ -155,6 +157,8 @@ export class TranslationService {
       withRetry(
         () =>
           limiter.run(async () => {
+            if (control.validate && !(await control.validate())) throw new CancelledError();
+            if (control.signal?.aborted) throw new CancelledError();
             control.meter?.request();
             const at = this.usage.now();
             sentAt = at;

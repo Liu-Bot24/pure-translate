@@ -48,10 +48,11 @@ export function findSiteRule(hostname: string): SiteRule | undefined {
   return RULES.find((rule) => rule.hosts.some((h) => host === h || host.endsWith(`.${h}`)));
 }
 
-/** The built-in site rule with the user's selectors on top. A selector typed wrong is left out, never a reason to stop. */
+/** The built-in site rule with the user's selectors on top. Invalid saved selectors must not broaden what can be sent. */
 export function mergeSiteRule(builtIn: SiteRule | undefined, include: string, exclude: string): SiteRule | undefined {
-  const userInclude = include.trim() && isValidSelector(include) ? include : '';
-  const userExclude = exclude.trim() && isValidSelector(exclude) ? exclude : '';
+  if (!isValidSelector(include) || !isValidSelector(exclude)) return { hosts: builtIn?.hosts ?? [], exclude: '*' };
+  const userInclude = include.trim();
+  const userExclude = exclude.trim();
   if (!builtIn && !userInclude && !userExclude) return undefined;
   return {
     hosts: builtIn?.hosts ?? [],

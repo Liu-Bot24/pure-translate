@@ -4,7 +4,7 @@ const { requireFixture } = require('./fixture.cjs');
 function controller({ load }) {
   const control = Object.create(load('src/content/page-translator').PageTranslator.prototype);
   return Object.assign(control, {
-    active: true, running: true, isTop: true, generation: 1, pageEpoch: 1, inFlight: 0, contextStatus: 'none',
+    active: true, running: true, isTop: true, automatic: () => false, generation: 1, pageEpoch: 1, inFlight: 0, contextStatus: 'none',
     settings: { targetLang: 'zh-CN', skipLangs: [], translateTitle: true, smartContext: { enabled: false } },
     items: new Map(), cache: new Map(), queue: [], recent: [],
     scheduleNotify() {}, scheduleFlush() {}, flush() {}, render() {}, run() {}, untrack() {},
@@ -99,8 +99,14 @@ async function precedingText(env, n, reverseDiscovery) {
   const items = Array.from({ length: 4 + n % 3 }, (_, index) => {
     const node = host.appendChild(env.document.createElement('span'));
     node.textContent = 'paragraph ' + index;
-    return itemFor(host, node, index);
+    const item = itemFor(host, node, index);
+    item.passage.sources = [{ node: node.firstChild, parent: node, value: node.textContent }];
+    item.passage.payload = item.passage.text;
+    return item;
   });
+  control.presenter = { readText(node) { return node.data; } };
+  control.segmenter = { canScan() { return true; } };
+  control.guard = { isInside() { return false; } };
   const neighbours = 2 + n % 2;
   control.settings.smartContext = { enabled: true, neighbours };
   control.items.set(host, reverseDiscovery ? [...items].reverse() : items);

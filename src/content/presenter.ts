@@ -1,5 +1,6 @@
 import { type MarkupNode, parseMarkup } from '../lib/markup';
 import { type Passage, TRANSLATION_TAG } from './model';
+import { MenuLabels, protectedLabel } from './menu-labels';
 import { headingRow, type HeadingRow } from './translation-layout';
 import { planText, TextWrites, type TextWrite } from './text-projection';
 import { InPlaceStyles, RENDER, SIZE, type Decoration } from './in-place-styles';
@@ -44,6 +45,7 @@ export interface Presenter {
   /** Remove copies of our markup without touching text supplied by the site. */
   releaseCopy(element: Element): void;
   resume(): void;
+  menuChanged(): void;
 }
 
 class State implements Output {
@@ -191,9 +193,12 @@ function place(element: HTMLElement, { host, nodes, fillsHost }: Passage): void 
   if (last?.parentNode && last.nextSibling !== element) last.parentNode.insertBefore(element, last.nextSibling);
 }
 
-/** Each output is in exactly one of three places: the original Text nodes, an
- * extension element, or the separate reader. No CSS rule hides page content. */
-export function createPresenter(appearance: () => Appearance, redraw?: (output: Output) => void): Presenter {
+/** Protected menu entries remain available for copying in the reader.
+ * Their optional visual labels are drawn outside the page's controls. */
+export function createPresenter(appearance: () => Appearance, redraw?: (output: Output) => void,
+  beginMenuCheck: () => (output: Output) => boolean = () => () => true): Presenter {
+  let menus: MenuLabels | undefined;
+  let menuChanged = false;
   const outputs = new WeakMap<Element, State>();
   const writes = new TextWrites();
   const styles = new InPlaceStyles();
@@ -221,6 +226,10 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   }
 
   function clear(state: State) {
+    if (menus && state.separate) {
+      menus.forget(state);
+      menuChanged = true;
+    }
     if (state.element) {
       outputs.delete(state.element);
       state.element.remove();
@@ -256,6 +265,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   type Plan =
     | { state: State; kind: 'remove' }
     | { state: State; kind: 'beside'; view: View; row: HeadingRow | null }
+    | { state: State; kind: 'menu'; view: Extract<View, { kind: 'translation' }> }
     | { state: State; kind: 'separate'; view: View; reason: 'layout' | 'structure' }
     | { state: State; kind: 'direct'; view: View; edits: TextWrite[]; keep: boolean;
         decoration: Decoration | null; baseline: ReturnType<typeof measureLayout> };
@@ -263,6 +273,11 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   function prepare(state: State, view: View | null, look: Appearance, clips: ClipCache): Plan {
     if (!view) return { state, kind: 'remove' };
     const passage = state.passage;
+    // A menu can dispatch commands by its text or child order. Even adding a
+    // spinner or a bilingual sibling can change the action or the hit target.
+    if (protectedLabel(passage)) {
+      return view.kind === 'translation' ? { state, kind: 'menu', view } : { state, kind: 'remove' };
+    }
     if (!look.translationOnly || view.kind !== 'translation') {
       const row = view.kind === 'translation' ? headingRow(passage, state.element) : null;
       return { state, kind: 'beside', view, row };
@@ -280,7 +295,8 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   }
 
   return {
-    resume: () => guard?.resume(),
+    resume: () => { guard?.resume(); menus?.schedule(); },
+    menuChanged: () => menus?.changed(),
     open: (passage, onRetry) => new State(passage, onRetry),
 
     update(changes) {
@@ -295,7 +311,12 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
           continue;
         }
         if (plan.kind !== 'direct' || !plan.keep) clear(state);
-        if (plan.kind === 'separate') {
+        if (plan.kind === 'menu') {
+          state.separate = 'structure';
+          state.shown = plan.view;
+          (menus ??= new MenuLabels(beginMenuCheck)).add(state, plan.view.value, look);
+          menuChanged = true;
+        } else if (plan.kind === 'separate') {
           state.separate = plan.reason;
           state.shown = plan.view;
         } else if (plan.kind === 'direct') {
@@ -308,6 +329,10 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
           if (plan.baseline) guard?.watch(state, plan.baseline);
           else guard?.changed(state);
         }
+      }
+      if (menuChanged) {
+        menuChanged = false;
+        if (menus && !menus.commit()) menus = undefined;
       }
     },
 

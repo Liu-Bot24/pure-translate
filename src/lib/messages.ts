@@ -10,6 +10,7 @@ export type BackgroundRequest =
   | {
       type: 'translate';
       texts: string[];
+      permit?: string;
       scene: Scene;
       targetLang?: string;
       /** Overrides the engine configured for the scene. */
@@ -30,12 +31,14 @@ export type BackgroundRequest =
   /** The text in an image: src is its address, or the image itself as a data: address. */
   | { type: 'translateImage'; src: string; targetLang?: string; engine?: string; job?: string }
   /** Without read, only what is already known of the page is reported and no model is called. */
-  | { type: 'prepareContext'; sample: PageSample; read: boolean; job?: string }
+  | { type: 'prepareContext'; permit?: string; sample: PageSample; read: boolean; job?: string }
   /** The answers to this frame's requests of that job are not wanted: what has not been sent is not sent. */
   | { type: 'cancelRequests'; job: string }
   /** From the top frame, as soon as a page has loaded in the tab. */
   | { type: 'pageOpened' }
   | { type: 'frameInit' }
+  | { type: 'frameScope'; path: number[]; explicit: boolean }
+  | { type: 'frameScopeChanged' }
   /** From the top frame: something in the tab went fullscreen or left it. Its frames are told. */
   | { type: 'fullscreenChanged'; on: boolean }
   | { type: 'openOptions' }
@@ -66,7 +69,7 @@ export type BackgroundRequest =
  * known comes with a cachedOnly request: false where a provider would have to be called.
  * errors comes with a partial one where some texts failed: their error, empty for the others.
  */
-export type TranslateResponse = { ok: true; translations: string[]; known?: boolean[]; errors?: string[] } | { ok: false; error: string };
+export type TranslateResponse = { ok: true; translations: string[]; known?: boolean[]; errors?: string[] } | { ok: false; error: string; frameBlocked?: boolean };
 export type ImageResponse = { ok: true; text: string } | { ok: false; error: string };
 export type TestResponse = ({ ok: true } & EngineTestResult) | { ok: false; error: string };
 export type ModelsResponse = { ok: true; models: string[] } | { ok: false; error: string };
@@ -142,6 +145,9 @@ export interface TabState extends PageState {
 
 /** Background -> content script */
 export type ContentRequest =
+  | { type: 'checkDispatch'; id: string; topUrl?: string }
+  | { type: 'checkChild'; path: number[]; topUrl?: string; explicit: boolean }
+  | { type: 'frameScopeChanged' }
   /** withLanguage: the page's language is worked out first, if it is not known yet. */
   | { type: 'getState'; withLanguage?: boolean }
   | { type: 'setState'; active: boolean }
@@ -152,7 +158,7 @@ export type ContentRequest =
   /** The frame holding the focus says again whether its selection shows a translation. */
   | { type: 'reportSelection' }
   | { type: 'retryFailed' }
-  /** text is what the browser reports as selected; absent for the keyboard shortcut. */
-  | { type: 'translateSelection'; text?: string }
+  /** The menu targets one frame. The shortcut goes to the focused frame. */
+  | { type: 'translateSelection'; fromMenu?: boolean }
   /** From the right-click menu on an image, to the frame it was clicked in. */
   | { type: 'translateImage'; src: string };

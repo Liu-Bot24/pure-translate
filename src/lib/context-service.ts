@@ -20,8 +20,9 @@ export interface PageNotes {
 
 export interface PageSample {
   url: string;
-  title: string;
-  description: string;
+  /** Legacy callers may supply metadata. Neither field is sent to a provider. */
+  title?: string;
+  description?: string;
   text: string;
 }
 
@@ -37,7 +38,6 @@ export interface ContextResult {
 
 const MIN_SAMPLE_CHARS = 200;
 const MAX_TERMS = 20;
-const FINGERPRINT_LETTERS = 400;
 /** A model that cannot produce notes for a page will not manage on the next try either. */
 const FORMAT_FAILURE_MS = 10 * 60_000;
 /** A failed request may be a passing network or quota problem. */
@@ -53,11 +53,6 @@ export function pageAddress(url: string): string {
   const hash = url.indexOf('#');
   if (hash === -1) return url;
   return /^#[!/]/.test(url.slice(hash)) ? url : url.slice(0, hash);
-}
-
-/** What the page says, by its first letters: counters and clock times do not make it another page. */
-function fingerprint(text: string): string {
-  return digest((text.match(/\p{L}/gu) ?? []).slice(0, FINGERPRINT_LETTERS).join(''));
 }
 
 function readingPrompt(targetLanguage: string): string {
@@ -120,12 +115,19 @@ export class ContextService {
     } catch {
       return { status: 'off' };
     }
-    if (sample.text.trim().length < MIN_SAMPLE_CHARS) return { status: 'off' };
+    // The surrounding UI often contributes a leading clock or a counter
+    // after the final sentence. Exclude these from the brief itself, never
+    // from actual translations, so the key and the provider see identical text.
+    const text = sample.text.slice(0, options.maxChars).trim()
+      .replace(/^\d{1,2}:\d{2}(?::\d{2})?\s+/, '')
+      .replace(/([.!?。！？])\s+\d+$/, '$1');
+    if (text.length < MIN_SAMPLE_CHARS) return { status: 'off' };
 
-    // A page is its address and what it says there: a feed that moved on is read again, while a
-    // title that only counts unread items is not. A mail body in a blank frame has no address.
+    // Scope a brief to exactly what was sent. Mail, bills and account pages often
+    // share a long opening or differ only in a number. Never reuse earlier keys.
     const address = /^https?:/.test(sample.url) ? pageAddress(sample.url) : '';
-    const key = digest([address, fingerprint(sample.text), settings.targetLang, scope].join('\u0000'));
+    const key = digest(JSON.stringify(['scoped-v2', address, text,
+      settings.targetLang, settings.range, settings.include, settings.exclude, settings.skipLangs, settings.noCache, scope]));
     const known = await this.get(key);
     if (pending !== this.pending) return { status: 'unread' };
     if (known) return { status: 'ready', key, summary: known.summary };
@@ -135,22 +137,16 @@ export class ContextService {
 
     let running = pending.get(key);
     if (!running) {
-      running = this.read(key, sample, settings, ref, control).finally(() => pending.delete(key));
+      running = this.read(key, text, settings, ref, control).finally(() => pending.delete(key));
       pending.set(key, running);
     }
     return running;
   }
 
-  private async read(key: string, sample: PageSample, settings: EffectiveSettings, ref: string, control: Control): Promise<ContextResult> {
+  private async read(key: string, text: string, settings: EffectiveSettings, ref: string, control: Control): Promise<ContextResult> {
     const pending = this.pending;
     const target = getLanguage(settings.targetLang);
-    const user = [
-      `Title: ${sample.title}`,
-      sample.description ? `Description: ${sample.description}` : '',
-      `Excerpt:\n${sample.text.slice(0, settings.smartContext.maxChars)}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const user = `Excerpt:\n${text}`;
     // A reading counts once it is actually sent, not while it waits in line and may be called off.
     const { meter } = control;
     let sent = false;

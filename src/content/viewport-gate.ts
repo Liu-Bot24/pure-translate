@@ -30,8 +30,8 @@ export interface ViewportGate {
  * sweep follows at once. What a glance cannot see is a single rendered target put somewhere else while everything
  * around the guards stays put; the next sweep finds it.
  *
- * Nothing here asks for a frame or adds a pass to one: in the top document there is no observer besides the one
- * holding the window, and no ResizeObserver. In a hidden tab nothing runs until it shows again.
+ * No animation frames or resize watches. Changes on display:none wrappers are observed
+ * separately because a wrapper switched to display:contents never intersects on its own.
  */
 const DIRECT = 400;
 /** Least ms between looks while signals keep coming. */
@@ -47,7 +47,7 @@ const LISTEN: AddEventListenerOptions = { capture: true, passive: true };
 export function createViewportGate(options: {
   marginPx: number;
   reached(targets: Element[]): void;
-  shown(elements: Element[]): void;
+  shown(elements: Element[], boxless?: boolean): void;
 }): ViewportGate {
   const margin = options.marginPx;
   const settings: IntersectionObserverInit = { rootMargin: `${margin}px 0px` };
@@ -100,6 +100,21 @@ export function createViewportGate(options: {
       if (shown.length > 0 && run === stops) options.shown(shown);
     }
   }, settings);
+  // An element which becomes display:contents has no intersection of its
+  // own. Observe only wrappers we actually skipped, never the entire page.
+  const contents = new MutationObserver(records => {
+    const changed = new Set<Element>();
+    for (const { target } of records) {
+      if (target instanceof Element && concealed.has(target) && target.isConnected) changed.add(target);
+    }
+    const revealed = [...changed].filter(el => getComputedStyle(el).display === 'contents' && !el.hasAttribute('hidden'));
+    for (const el of revealed) drop(el);
+    if (revealed.length) {
+      relax();
+      options.shown(revealed, true);
+    }
+  });
+
   /** In a frame only the observer knows which part a parent shows: see visibleStretch. */
   const probe = new IntersectionObserver((entries) => {
     // One probe, one look: left observed, it would answer again whenever the frame crosses the viewport's edge.
@@ -139,7 +154,7 @@ export function createViewportGate(options: {
   function drop(target: Element): void {
     if (waiting.get(target)) observer.unobserve(target);
     waiting.delete(target);
-    concealed.delete(target);
+    if (concealed.delete(target) && !concealed.size) contents.disconnect();
     shownOnly.delete(target);
     const home = homes.get(target);
     if (!home) return;
@@ -337,6 +352,9 @@ export function createViewportGate(options: {
     },
     whenShown(element) {
       if (!waiting.has(element)) shownOnly.add(element);
+      if (!concealed.has(element) && element.childNodes.length) {
+        contents.observe(element, { attributeFilter: ['class', 'style', 'hidden'] });
+      }
       concealed.add(element);
       enlist(element);
     },
@@ -345,6 +363,7 @@ export function createViewportGate(options: {
       stops++;
       if (sweeping) endSweeping();
       observer.disconnect();
+      contents.disconnect();
       waiting.clear();
       concealed.clear();
       shownOnly.clear();

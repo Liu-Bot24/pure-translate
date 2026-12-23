@@ -70,7 +70,7 @@ export default defineBackground(() => {
     if (info.menuItemId === MENU_TOGGLE) void toggleTab(tab.id);
     else if (info.menuItemId === MENU_DISPLAY) void switchDisplay(tab.id);
     else if (info.menuItemId === MENU_SELECTION) {
-      void sendToReadyTab(tab.id, { type: 'translateSelection', text: info.selectionText ?? '' }, info.frameId);
+      void sendToReadyTab(tab.id, { type: 'translateSelection', fromMenu: true }, info.frameId);
     } else if (info.menuItemId === MENU_IMAGE && info.srcUrl) {
       void sendToReadyTab(tab.id, { type: 'translateImage', src: info.srcUrl }, info.frameId);
     }
@@ -89,6 +89,9 @@ export default defineBackground(() => {
     void forgetUsage(tabId);
   });
   browser.tabs.onUpdated.addListener(async (tabId, change, tab) => {
+    if (change.url) {
+      for (const entry of pendingByTab.get(tabId) ?? []) if (entry.frameId) entry.topUrl = change.url;
+    }
     if (change.status === 'complete' && tab.active) await syncMenus(tabId);
   });
 
@@ -109,10 +112,10 @@ export default defineBackground(() => {
     const trusted = sender.id === browser.runtime.id && (sender.url ?? '').startsWith(browser.runtime.getURL('/'));
     switch (message.type) {
       case 'translate': {
-        const { texts, type: _type, cachedOnly, job, partial, recheck, ...options } = message;
+        const { texts, type: _type, cachedOnly, job, partial, recheck, permit, ...options } = message;
         // Taken in at once, before anything is awaited: a call-off sent right after this request
         // must find it.
-        const pending = track(sender, job);
+        const pending = track(sender, job, permit ?? '');
         effective()
           .then(async (settings): Promise<TranslateResponse> => {
             if (partial) {
@@ -140,7 +143,7 @@ export default defineBackground(() => {
         return true;
       }
       case 'prepareContext': {
-        const pending = track(sender, message.job);
+        const pending = track(sender, message.job, message.permit ?? '');
         effective()
           .then((settings) => service.prepareContext(message.sample, settings, message.read, pending.control))
           .then(sendResponse, (error: Error) => sendResponse({ status: 'failed', error: error.message }))
@@ -157,6 +160,21 @@ export default defineBackground(() => {
           pageLoads.set(tabId, load);
           void forgetUsage(tabId);
           void callOffLeftBehind(tabId, sender.documentId, load);
+        }
+        return false;
+      case 'frameScope': {
+        if (tabId === undefined || !sender.frameId || !message.path.length) return false;
+        // Each direct parent can inspect its iframe, even for a different origin.
+        // Only the addressed parent answers. No page text travels on this channel.
+        const checks = message.path.map((_, index) => sendToTab(tabId, {
+          type: 'checkChild', path: message.path.slice(0, index + 1), topUrl: sender.tab?.url, explicit: message.explicit,
+        }, index === 0 ? 0 : undefined));
+        Promise.all(checks).then(answers => sendResponse(answers.every(answer => answer === true)), () => sendResponse(false));
+        return true;
+      }
+      case 'frameScopeChanged':
+        if (tabId !== undefined && sender.frameId === 0) {
+          void sendToTab(tabId, { type: 'frameScopeChanged' }).catch(() => undefined);
         }
         return false;
       case 'frameInit':
@@ -270,6 +288,7 @@ export default defineBackground(() => {
 interface Pending {
   frameId: number | undefined;
   documentId: string | undefined;
+  topUrl?: string;
   job: string | undefined;
   controller: AbortController;
   /** The page load of the tab it belongs to: what an earlier page asked for counts nothing on a later one. */
@@ -281,12 +300,15 @@ const pendingByTab = new Map<number, Set<Pending>>();
 /** Page loads in each tab so far. */
 const pageLoads = new Map<number, number>();
 
-function track(sender: { tab?: { id?: number; url?: string }; frameId?: number; documentId?: string }, job: string | undefined) {
+function track(sender: { tab?: { id?: number; url?: string }; frameId?: number; documentId?: string }, job: string | undefined, permit?: string) {
   const controller = new AbortController();
   const tabId = sender.tab?.id;
   if (tabId === undefined) return { control: { signal: controller.signal }, done: () => undefined };
   const address = pageAddress(sender.tab?.url ?? '');
-  const entry: Pending = { frameId: sender.frameId, documentId: sender.documentId, job, controller, load: pageLoads.get(tabId) ?? 0 };
+  const entry: Pending = {
+    frameId: sender.frameId, documentId: sender.documentId, topUrl: sender.frameId ? sender.tab?.url : undefined,
+    job, controller, load: pageLoads.get(tabId) ?? 0,
+  };
   const count = (delta: Partial<Usage>) => {
     if (entry.load === (pageLoads.get(tabId) ?? 0)) countUsage(tabId, address, delta);
   };
@@ -301,8 +323,25 @@ function track(sender: { tab?: { id?: number; url?: string }; frameId?: number; 
     pendingByTab.set(tabId, entries);
   }
   entries.add(entry);
+  // A recycled frame id must not authorize a request of its previous document.
+  const validate = permit === undefined ? undefined : async () => {
+    if (!permit || controller.signal.aborted) return false;
+    const target = sender.documentId ? { documentId: sender.documentId } : { frameId: sender.frameId };
+    const message: ContentRequest = { type: 'checkDispatch', id: permit, topUrl: entry.topUrl };
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        browser.tabs.sendMessage(tabId, message, target),
+        new Promise<false>(resolve => { timeout = setTimeout(() => resolve(false), 5000); }),
+      ]) === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   return {
-    control: { signal: controller.signal, meter },
+    control: { signal: controller.signal, meter, validate },
     done: () => {
       entries.delete(entry);
       if (entries.size === 0 && pendingByTab.get(tabId) === entries) pendingByTab.delete(tabId);

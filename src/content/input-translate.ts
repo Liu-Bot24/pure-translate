@@ -1,4 +1,7 @@
-import { browser } from 'wxt/browser';
+import { sendChecked } from './dispatch';
+import type { PageTranslator } from './page-translator';
+import { plainField } from './source-policy';
+import { selectionFor, textNodesIn } from './selection-range';
 import { t } from '@/lib/i18n';
 import type { TranslateResponse } from '@/lib/messages';
 import type { EffectiveSettings } from '@/lib/rules';
@@ -13,10 +16,10 @@ const CSS = `
 
 const ERROR_TOAST_MS = 4000;
 const IS_MAC = /Mac/i.test(navigator.userAgent);
-const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', '']);
 
 interface Target {
   element: HTMLElement;
+  nodes(): Node[];
   read(): string;
   write(translation: string): void;
 }
@@ -24,6 +27,7 @@ interface Target {
 function fieldTarget(field: HTMLInputElement | HTMLTextAreaElement): Target {
   return {
     element: field,
+    nodes: () => [field],
     read: () => field.value,
     write: (translation) => {
       field.focus();
@@ -37,7 +41,7 @@ function fieldTarget(field: HTMLInputElement | HTMLTextAreaElement): Target {
 
 /** Only the paragraph at the caret: a mail draft also holds a signature and quoted text. */
 function editableTarget(element: HTMLElement): Target | null {
-  const selection = element.ownerDocument.getSelection();
+  const selection = selectionFor(element);
   if (!selection?.rangeCount || !selection.isCollapsed) return null;
   const caret = selection.getRangeAt(0).cloneRange();
   selection.modify('extend', 'backward', 'paragraphboundary');
@@ -52,6 +56,7 @@ function editableTarget(element: HTMLElement): Target | null {
   selection.addRange(caret);
   return {
     element,
+    nodes: () => element.contains(range.commonAncestorContainer) ? textNodesIn(range) : [],
     read: () => range.toString(),
     write: (translation) => {
       if (!element.contains(range.commonAncestorContainer) || !selection.isCollapsed ||
@@ -66,7 +71,7 @@ function editableTarget(element: HTMLElement): Target | null {
 /** The text field or editable area the caret is in, if what is in it may be rewritten. */
 function focusedEditable(): HTMLElement | null {
   const active = deepActiveElement();
-  if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(active.type))) {
+  if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && plainField(active))) {
     return active.readOnly || active.disabled ? null : active;
   }
   return active instanceof HTMLElement && active.isContentEditable ? active : null;
@@ -94,7 +99,7 @@ export class InputTranslator {
   private busy = false;
   private listening = false;
 
-  constructor(private settings: EffectiveSettings) {
+  constructor(private settings: EffectiveSettings, private readonly policy: Pick<PageTranslator, 'allowedSelection'>) {
     this.listen(!!settings.inputLang);
   }
 
@@ -118,16 +123,16 @@ export class InputTranslator {
   }
 
   private onKeyDown = (event: KeyboardEvent) => {
-    if (!this.settings.inputLang || event.isComposing || pressedShortcut(event) !== this.settings.inputShortcut) return;
+    if (!event.isTrusted || !this.settings.inputLang || event.isComposing || pressedShortcut(event) !== this.settings.inputShortcut) return;
     // The page took the key for itself first.
     if (event.defaultPrevented) return;
     // Chosen on another layout or brought in with a backup, it may be what edits text on this one.
     if (shortcutProblem(this.settings.inputShortcut, event.key, IS_MAC)) return;
     const element = focusedEditable();
     // Outside a text field the key is the page's, as if this were not here.
-    if (!element) return;
+    if (!element || !this.policy.allowedSelection([element], true)) return;
     const target = isFullscreen() ? null : targetIn(element);
-    const text = target?.read() ?? '';
+    const text = target && this.policy.allowedSelection(target.nodes(), true) ? target.read() : '';
     if (!target || !/\p{L}/u.test(text)) return leaveToPage(event);
     // Taken: the page does not act on it as well.
     event.preventDefault();
@@ -137,29 +142,28 @@ export class InputTranslator {
   };
 
   private async translate(target: Target, text: string) {
+    const address = location.href;
+    const targetLang = this.settings.inputLang;
+    const valid = () => this.listening && this.settings.inputLang === targetLang && location.href === address &&
+      !isFullscreen() && focusedEditable() === target.element && this.policy.allowedSelection(target.nodes(), true) &&
+      target.read() === text;
     this.busy = true;
     this.showToast(target.element, t('翻译中…'), false);
     const source = text.trim();
     const { parts, lines } = splitLines(source);
     let response: TranslateResponse;
     try {
-      response = (await browser.runtime.sendMessage({
-        type: 'translate',
-        texts: lines,
-        scene: 'input',
-        targetLang: this.settings.inputLang,
-      })) as TranslateResponse;
+      response = await sendChecked({ type: 'translate', texts: lines, scene: 'input', targetLang }, valid);
     } catch (error) {
       response = { ok: false, error: (error as Error).message };
     }
     this.busy = false;
+    if (!valid() || (response && !response.ok && response.frameBlocked)) return this.hideToast();
     if (!response?.ok) {
       this.showToast(target.element, t('翻译失败：{error}', { error: response?.error ?? t('未知错误') }), true);
       return;
     }
     this.hideToast();
-    // The text changed while waiting: the user's newer words win. So does a fullscreen entered meanwhile.
-    if (!this.listening || focusedEditable() !== target.element || target.read() !== text || isFullscreen()) return;
     const translation = joinLines(parts, lines, response.translations);
     // Already in that language: rewriting the very same words would only move the caret and add an undo step.
     if (translation.trim() === source) return;

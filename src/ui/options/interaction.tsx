@@ -47,7 +47,7 @@ export function InteractionPage({ settings, update }: PageProps) {
       </Card>
 
       <Card title={t('划词浮窗')} desc={t('默认关闭。不开启也能用右键菜单翻译选中的段落。')}>
-        <Field label={t('选中文字后')}>
+        <Field label={t('选中文字后')} hint={settings.selectionMode === 'auto' ? t('输入框和编辑区只显示“译”按钮，点击后才会发送选中文字。') : undefined}>
           <Select<SelectionMode> id="selectionMode" value={settings.selectionMode} options={labelOptions(SELECTION_MODE_LABELS)} onChange={(selectionMode) => void update({ selectionMode })} />
         </Field>
         {settings.selectionMode === 'hold' && (

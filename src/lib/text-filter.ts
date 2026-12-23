@@ -209,6 +209,14 @@ export function isControlLabel(text: string): boolean {
   return CONTROL_LABEL.test(text);
 }
 
+// These are meaningful control labels but individually indistinguishable
+// from initials, parts of paths or state values in ordinary text.
+const READER_LABEL = /^(?:[是否开关開關上下]|登录\/注册|注册\/登录|登入\/註冊|註冊\/登入|导入\/导出|匯入\/匯出|是\/否|开\/关|開\/關|import\/export|sign-up)$/i;
+
+export function isReaderLabel(text: string): boolean {
+  return READER_LABEL.test(text);
+}
+
 const fold = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
 
 export function sameText(a: string, b: string): boolean {

@@ -7,7 +7,7 @@ export interface RevealWatch {
 /** Least ms between looks while signals keep coming. */
 const GAP = 200;
 /** What can change whether something is visible without a change to the page's nodes. */
-const SIGNALS = ['click', 'focusin', 'pointerover', 'transitionrun', 'transitionend', 'animationstart'];
+const SIGNALS = ['click', 'focusin', 'pointerover', 'transitionrun', 'transitionend', 'animationstart', 'animationend'];
 const LISTEN: AddEventListenerOptions = { capture: true, passive: true };
 
 /**
@@ -38,7 +38,8 @@ export function createRevealWatch(options: { revealed(elements: Element[]): void
     const shown: Element[] = [];
     for (const element of waiting) {
       if (element.isConnected) {
-        if (getComputedStyle(element).visibility !== 'visible') continue;
+        const style = getComputedStyle(element);
+        if (style.visibility !== 'visible' || style.opacity === '0') continue;
         shown.push(element);
       }
       waiting.delete(element);

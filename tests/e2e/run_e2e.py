@@ -1,7 +1,7 @@
 """Browser checks for what unit tests cannot see: the extension loaded into a real Chromium.
 
 Usage: python tests/e2e/run_e2e.py [extension dir] [group ...]
-Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership.
+Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal.
 No group runs all of them.
 The extension dir defaults to .output/chrome-mv3 (run `pnpm build` first).
 
@@ -24,7 +24,7 @@ ARGS = sys.argv[1:]
 EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.join(ROOT, ".output", "chrome-mv3")
 GROUPS = [a for a in ARGS if not os.path.isdir(a)] or [
     "ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage",
-    "language", "turned", "hold", "controls", "aria", "layout", "inplace", "layout-guard", "rich", "ownership",
+    "language", "turned", "hold", "controls", "aria", "layout", "inplace", "layout-guard", "rich", "ownership", "normal",
 ]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
@@ -1693,6 +1693,7 @@ def main():
     from layout_guard import group_layout_guard, REPLIES
     from rich_text import group_rich, REPLIES as RICH_REPLIES
     from ownership import group_ownership
+    from normal_content import group_normal_content
 
     site, model = serve(Site), serve(Model)
     runners = {"ui": group_ui, "fullscreen": group_fullscreen, "frames": group_frames, "context": group_context, "cost": group_cost,
@@ -1704,6 +1705,7 @@ def main():
     runners["layout-guard"] = group_layout_guard
     runners["rich"] = group_rich
     runners["ownership"] = group_ownership
+    runners["normal"] = group_normal_content
     with sync_playwright() as p:
         env = launch(p, tempfile.mkdtemp(prefix="pt-e2e-"), f"http://127.0.0.1:{site}", model)
         context, options = env.context, env.options

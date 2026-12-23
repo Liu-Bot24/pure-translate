@@ -4,6 +4,7 @@
  * `{name}` is filled in, and `{n:one|other}` picks a word by the number in `n`.
  */
 export const EN = {
+  '部分译文的数字或符号与原文不符，已保留原文。': 'Some numbers or symbols differed in the translation. The original text was kept.',
   纯净翻译: 'Pure Translate',
   '单独查看 {n} 段译文': 'Read {n} {n:translation|translations} separately',
   '这些段落保留了网页原文，以免影响排版或操作。': 'These passages were left intact to preserve layout or interactions.',
@@ -239,7 +240,9 @@ export const EN = {
   页面的主题领域和两三句话的摘要: 'The subject and a short summary of the page',
   '页面里的关键术语及其推荐译法': 'Key terms and suggested translations',
   当前段落前面的内容: 'The text before the current paragraph',
-  '即使关闭智能上下文，大模型也会收到页面标题；划词浮窗还会附上选中文字所在的段落。': 'Even when this is off, AI models get the page title, and the selection popup adds the surrounding paragraph.',
+  '开启后，划词浮窗可参考选中文字所在的段落。关闭后不附带前文或选区周边文字。标签页标题仅在启用标题翻译时单独发送。': 'When enabled, the selection popup can use the surrounding paragraph. When off, neither previous paragraphs nor surrounding text are included. The tab title is sent separately only if title translation is enabled.',
+  '输入框和编辑区只显示“译”按钮，点击后才会发送选中文字。': 'In text fields and editors, click the translate button to send the selected text.',
+  '区域选择器无效。请修正或清空，否则本网站会暂停文字翻译。': 'Invalid area selector. Fix or clear it to resume text translation on this site.',
 
   // Prompts
   '{name} 副本': '{name} copy',

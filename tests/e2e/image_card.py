@@ -21,6 +21,23 @@ class ImageModel(Model):
         self.wfile.write(json.dumps({"choices": [{"message": {"content": reply}}]}).encode())
 
 
+def choose(control, value):
+    # select_option dispatches an untrusted DOM event. It must not start a request.
+    previous = list(ImageModel.calls)
+    control.select_option(value)
+    control.page.wait_for_timeout(160)
+    assert ImageModel.calls == previous
+    # Use a real keyboard change from the adjacent option, without opening a native menu.
+    key = control.evaluate("""(s,value) => {
+      const target = [...s.options].findIndex(o => o.value === value);
+      if (target < 0 || s.options.length < 2) throw new Error('Missing option');
+      s.selectedIndex = target ? target - 1 : target + 1;
+      return target ? 'ArrowDown' : 'ArrowUp';
+    }""", value)
+    control.press(key)
+    assert control.input_value() == value
+
+
 def check(env):
     providers = env.settings_dict()["providers"]
     providers[0]["models"].append({**providers[0]["models"][0], "id": "m2"})
@@ -38,9 +55,13 @@ def check(env):
     assert page.locator(".card .thumb").get_attribute("src") == src
     assert page.locator(".card .speak-source,.card .replace").count() == 0
     assert page.locator(".card .copy,.card .speak-output").count() == 2
-    page.locator(".card .engine").select_option("model:mock/m2")
+    engine = page.locator(".card .engine")
+    choose(engine, "model:mock/m2")
     output.locator(".none").wait_for()
-    page.locator(".card .head select").select_option("ar")
+    # A page rewriting the picker must not switch the user's service for a
+    # new language or a retry.
+    engine.evaluate("s => s.value='model:mock/m1'")
+    choose(page.locator(".card .head select"), "ar")
     output.locator(".error").click()
     output.get_by_text("مرحبا", exact=True).wait_for()
     assert output.get_attribute("dir") == "rtl"

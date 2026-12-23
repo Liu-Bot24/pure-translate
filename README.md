@@ -2,7 +2,7 @@
 
 # 纯净翻译
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.4) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.4) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.4) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.4)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.5) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.5) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.5) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.5)
 
 ![纯净翻译](assets/promotional/pure-translate-1200x510-zh.png)
 
@@ -41,10 +41,11 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 - **输入框翻译**：写完按 `` Alt+` ``（Mac 为 `` Option+` ``）直接换成译文，快捷键可以自定义。
 - **悬停翻译**：按住按键，指到哪段就翻译哪段。
 - **图片翻译**：右键图片，在旁边显示图中文字的译文，需要配置能识别图片的模型。
-- **划词浮窗和悬浮球**：按自己的习惯开启，随手可用。
+- **划词浮窗和悬浮球**可单独开启。即使选择了“选中后直接翻译”，输入框和编辑区也需点击“译”才会发送所选文字。
 
 ### 阅读不打扰
 
+- **菜单翻译**在原按钮位置显示。双语时会把两种文字排在一起，空间太窄时可悬停或用键盘聚焦查看。要翻译正文以外的菜单，在「常用设置」里将「翻译范围」设为「整个页面」。
 - **保留排版**：仅显示译文时，链接、加粗、斜体、行内代码和小图标留在原位。若文字会被裁切或链接无法准确对应，页面保留原文，点扩展图标里的「单独查看」即可阅读译文、定位原段。
 - **边读边译**：滚动到哪里翻译到哪里，长页面和无限滚动同样流畅。
 - **避开视频**：自动识别播放器，全屏时不出现任何浮层。
@@ -62,7 +63,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 ### 译得更准
 
 - **翻译风格**：内置技术、学术、新闻、财经、法律、医学、文学等 11 种风格，也可以自己创建。
-- **智能上下文**：大模型先了解页面主题和关键术语，再结合前文翻译。
+- **智能上下文**让大模型参考允许翻译的正文节选、前文或选区所在段落。关闭后不附带这些内容。
 
 ### 按网站定制
 

@@ -34,7 +34,7 @@ export function ContextPage({ settings, update }: PageProps) {
           <li>{t('当前段落前面的内容')}</li>
         </ul>
         <p class="muted small" style={{ marginTop: '8px' }}>
-          {t('即使关闭智能上下文，大模型也会收到页面标题；划词浮窗还会附上选中文字所在的段落。')}
+          {t('开启后，划词浮窗可参考选中文字所在的段落。关闭后不附带前文或选区周边文字。标签页标题仅在启用标题翻译时单独发送。')}
         </p>
       </Card>
     </>

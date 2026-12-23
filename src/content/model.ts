@@ -48,4 +48,6 @@ export interface Passage {
   fillsHost: boolean;
   /** The translation goes on the same line rather than below. */
   sameLine: boolean;
+  /** Keep the original control untouched, including while waiting. */
+  separateOnly?: boolean;
 }

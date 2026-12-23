@@ -8,7 +8,13 @@ import { hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
 import { alternateLanguage, joinLines, splitLines } from '@/lib/text-parts';
 import { TRANSLATION_TAG } from './model';
 import { createOverlay, deepActiveElement, icon, ICONS, isFullscreen, type Overlay } from './overlay';
-import { createPlayerBoundary, type PlayerBoundary } from './player-boundary';
+import type { PlayerBoundary } from './player-boundary';
+import { sendChecked } from './dispatch';
+import type { PageTranslator } from './page-translator';
+import { selectionFor, textNodesIn } from './selection-range';
+import { documentOptedOut, plainField } from './source-policy';
+
+type SelectionPolicy = Pick<PageTranslator, 'allowedSelection' | 'selectionContext'>;
 
 const CSS = `
 .bar{position:fixed;display:flex;align-items:center;gap:2px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);}
@@ -36,7 +42,6 @@ const CSS = `
 const GUTTER = 8;
 const PARAGRAPH_SELECTOR = 'p,li,td,th,blockquote,dd,h1,h2,h3,h4,h5,h6,div';
 const MAX_AROUND_CHARS = 1000;
-const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', '']);
 /**
  * A card that opened by itself on a selection waits this long before asking for a translation:
  * text is often selected only to be copied, and a click elsewhere right after closes the card
@@ -49,26 +54,69 @@ const HOLD_SLOP_PX = 4;
 interface Snapshot {
   text: string;
   /** The paragraph around the selection, which settles what a word means here. */
-  around?: string;
+  around?: () => string | undefined;
+  valid: () => boolean;
+  editing?: boolean;
   rect: DOMRect | null;
   /** Restores this selection and replaces it; present only where the text can be edited. */
   replace?: (translation: string) => void;
 }
 
 function activeSelection(): Selection | null {
-  const host = deepActiveElement()?.getRootNode();
-  const inShadow = host instanceof ShadowRoot ? (host as ShadowRoot & { getSelection?(): Selection | null }).getSelection?.() : null;
-  return inShadow ?? document.getSelection();
+  return selectionFor(deepActiveElement() ?? document);
 }
 
-/** Selected text without any translations the page translator inserted into the range. */
-function selectedText(selection: Selection, range: Range): string {
-  const fragment = range.cloneContents();
-  const ours = fragment.querySelectorAll(TRANSLATION_TAG);
-  if (ours.length === 0) return selection.toString();
-  ours.forEach((el) => el.remove());
-  fragment.querySelectorAll('br,p,div,li,tr,h1,h2,h3,h4,h5,h6').forEach((el) => el.after('\n'));
-  return fragment.textContent ?? '';
+/** Only send words that can be traced to permitted nodes in the range.
+ * The browser supplies normal line breaks, but can also include other
+ * rendered content, such as translated siblings or component internals. */
+function selectedText(rendered: string, range: Range, policy: SelectionPolicy, editing: boolean): string {
+  let nodes = textNodesIn(range).filter(node => !node.parentElement?.closest(TRANSLATION_TAG));
+  if (!policy.allowedSelection(nodes, editing)) {
+    if (editing) return '';
+    nodes = nodes.filter(node => !omitted(node));
+    if (!policy.allowedSelection(nodes, false)) return '';
+  }
+  const pieces: string[] = [];
+  for (const node of nodes) {
+    const parent = node.parentElement;
+    const style = parent && getComputedStyle(parent);
+    if (!editing && style?.userSelect === 'none') continue;
+    let part = node.data.slice(node === range.startContainer ? range.startOffset : 0,
+      node === range.endContainer ? range.endOffset : undefined);
+    // CSS casing follows the element language, for example Turkish i → İ.
+    if (style?.textTransform === 'uppercase' || style?.textTransform === 'lowercase') {
+      const lang = parent?.closest('[lang]')?.getAttribute('lang')?.split('-')[0];
+      if (lang && /^[a-z]{2,3}$/i.test(lang)) {
+        part = style.textTransform === 'uppercase' ? part.toLocaleUpperCase(lang) : part.toLocaleLowerCase(lang);
+      }
+    }
+    pieces.push(part);
+  }
+  const folded = (s: string) => normalize(s).replace(/\u00ad/g, '').toUpperCase();
+  const shown = folded(rendered);
+  if (folded(pieces.join('')).replace(/\s/g, '') === shown.replace(/\s/g, '')) return normalize(rendered);
+  let offset = 0;
+  let result = '';
+  for (const piece of pieces) {
+    const word = folded(piece);
+    if (!word) continue;
+    const found = shown.indexOf(word, offset);
+    if (found < 0) return '';
+    // An inline emphasis boundary can be in the middle of one word.
+    if (found > offset && result) result += shown.slice(offset, found).includes('\n') ? '\n' : ' ';
+    result += piece.trim();
+    offset = found + word.length;
+  }
+  return normalize(result);
+}
+
+/** Permit the prose around a skipped inline decoration or a non-rendered
+ * template. Never relax the policy on a visible excluded area or a draft. */
+function omitted(node: Text): boolean {
+  if (node.parentElement?.closest('code,kbd,samp,var,tt,script,style,[aria-hidden="true" i]')) return true;
+  const range = new Range();
+  range.selectNodeContents(node);
+  return !range.getClientRects().length;
 }
 
 function normalize(text: string): string {
@@ -79,18 +127,22 @@ function normalize(text: string): string {
     .trim();
 }
 
-function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement): Snapshot | null {
-  if (field instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(field.type)) return null;
+function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement, policy: SelectionPolicy): Snapshot | null {
+  const address = location.href;
+  const allowed = () => location.href === address && plainField(field) && policy.allowedSelection([field], true);
+  if (!allowed()) return null;
   const { selectionStart: start, selectionEnd: end } = field;
   if (start === null || end === null || start === end) return null;
   const source = field.value;
+  const valid = () => allowed() && field.value === source;
   return {
+    valid, editing: true,
     text: normalize(source.slice(start, end)),
     rect: field.getBoundingClientRect(),
     replace: field.readOnly || field.disabled ? undefined : (translation) => {
-      if (!field.isConnected || field.readOnly || field.disabled || field.value !== source) return;
+      if (field.readOnly || field.disabled || !valid()) return;
       field.focus();
-      if (deepActiveElement() !== field) return;
+      if (deepActiveElement() !== field || !valid()) return;
       field.setSelectionRange(start, end);
       if (document.execCommand('insertText', false, translation)) return;
       field.setRangeText(translation, start, end, 'end');
@@ -108,40 +160,51 @@ function selectionArea(): DOMRect[] {
   return Array.from(selection.getRangeAt(0).getClientRects());
 }
 
-function readSelection(): Snapshot | null {
+function readSelection(policy: SelectionPolicy): Snapshot | null {
+  const address = location.href;
   const active = deepActiveElement();
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-    return readFieldSelection(active);
+    return readFieldSelection(active, policy);
   }
   const selection = activeSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
-  const rects = range.getClientRects();
-  const last = rects[rects.length - 1];
-  const anchor = selection.anchorNode;
-  const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement;
   const editor = active instanceof HTMLElement && active.isContentEditable ? active : null;
   const saved = range.cloneRange();
+  const rendered = selection.toString();
+  // A Range tracks the live DOM. Splitting a Text node may put part of an
+  // unchanged string in a newly protected subtree while the card is open.
+  const permitted = () => {
+    if (location.href !== address ||
+        (editor && (!editor.isContentEditable || !editor.contains(saved.commonAncestorContainer)))) return '';
+    return selectedText(rendered, saved, policy, !!editor);
+  };
+  const text = permitted();
+  if (!text) return null;
+  const rects = range.getClientRects();
+  const last = rects[rects.length - 1];
   const original = saved.toString();
-  const text = normalize(selectedText(selection, range));
-  const paragraph = anchorElement?.closest(PARAGRAPH_SELECTOR);
-  const around = normalize(paragraph?.textContent ?? '').slice(0, MAX_AROUND_CHARS);
+  const anchor = selection.anchorNode;
+  const paragraph = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest(PARAGRAPH_SELECTOR);
+  const valid = () => saved.toString() === original && permitted() === text;
   return {
-    text,
-    around: around.length > text.length ? around : undefined,
+    text, valid,
+    editing: !!editor,
+    around: editor || !paragraph ? undefined : () => {
+      if (!paragraph.contains(saved.commonAncestorContainer)) return undefined;
+      const context = normalize(policy.selectionContext(paragraph, MAX_AROUND_CHARS));
+      return context.length > text.length && context.includes(text) ? context : undefined;
+    },
     rect: last && last.width + last.height > 0 ? last : null,
-    replace: editor && editor.contains(saved.commonAncestorContainer)
-      ? (translation) => {
-          if (!editor.isConnected || !editor.isContentEditable ||
-              !editor.contains(saved.commonAncestorContainer) || saved.toString() !== original) return;
-          editor.focus();
-          if (deepActiveElement() !== editor) return;
-          const live = activeSelection();
-          live?.removeAllRanges();
-          live?.addRange(saved);
-          document.execCommand('insertText', false, translation);
-        }
-      : undefined,
+    replace: editor ? (translation) => {
+      if (!valid()) return;
+      editor.focus();
+      if (deepActiveElement() !== editor || !valid()) return;
+      const live = activeSelection();
+      live?.removeAllRanges();
+      live?.addRange(saved);
+      document.execCommand('insertText', false, translation);
+    } : undefined,
   };
 }
 
@@ -218,7 +281,7 @@ function button(className: string, title: string, content: string | SVGSVGElemen
   el.append(content);
   // Keeping focus where it is keeps the page's selection alive.
   el.addEventListener('mousedown', (event) => event.preventDefault());
-  el.addEventListener('click', onClick);
+  el.addEventListener('click', event => { if (event.isTrusted) onClick(); });
   return el;
 }
 
@@ -239,7 +302,8 @@ export class SelectionTranslator {
 
   constructor(
     private settings: EffectiveSettings,
-    private readonly guard: PlayerBoundary = createPlayerBoundary(),
+    private readonly guard: PlayerBoundary,
+    private readonly policy: SelectionPolicy,
   ) {
     this.surface.className = 'surface';
     this.overlay.root.appendChild(this.surface);
@@ -305,24 +369,24 @@ export class SelectionTranslator {
     return selection.getRangeAt(0);
   }
 
-  /** From the right-click menu or the shortcut. fallback is the browser's copy of the text. */
-  translateCurrent(fallback?: string) {
-    if (isFullscreen()) return;
+  /** A browser-provided string alone cannot prove it is still safe to send. */
+  translateCurrent() {
     const current = this.readAllowed();
-    const text = current?.text || (fallback ? normalize(fallback) : '');
-    if (!text || isBlankText(text)) return;
-    this.openCard({ text, around: current?.around, rect: current?.rect ?? null, replace: current?.replace });
+    if (!current?.text || isBlankText(current.text)) return;
+    void this.openCard(current);
   }
 
   /** A requested paragraph whose selection must remain intact until the user releases it. */
-  previewParagraph(text: string, translation: string): () => void {
-    const current = this.readAllowed();
-    if (current && !isFullscreen()) {
-      void this.openCard({ text, rect: current.rect }, false, translation);
-    }
+  previewParagraph(text: string, translation: string, valid: () => boolean): (() => void) | undefined {
+    const range = this.pageRange();
+    if (!range || !valid()) return;
+    // The paragraph already has a checked payload. The current selection
+    // supplies only the location, never additional words for this card.
+    void this.openCard({ text, rect: range.getBoundingClientRect(), valid }, false, translation);
     const card = this.card;
+    if (!card) return;
     return () => {
-      if (current && this.card === card) this.closeCard();
+      if (this.card === card) this.closeCard();
     };
   }
 
@@ -384,10 +448,11 @@ export class SelectionTranslator {
     this.guard.inspect(document);
     const anchor = activeSelection()?.anchorNode;
     if (anchor && this.guard.isInside(anchor)) return null;
-    return readSelection();
+    return readSelection(this.policy);
   }
 
   private onMouseDown = (event: MouseEvent) => {
+    if (!event.isTrusted) return;
     this.cancelHold();
     if (this.overlay.contains(event)) return;
     this.hideBar();
@@ -458,6 +523,7 @@ export class SelectionTranslator {
   }
 
   private onMouseUp = (event: MouseEvent) => {
+    if (!event.isTrusted) return;
     this.cancelHold();
     if (this.overlay.contains(event) || event.button !== 0) return;
     this.pointer = { x: event.clientX, y: event.clientY };
@@ -466,6 +532,7 @@ export class SelectionTranslator {
   };
 
   private onKeyUp = (event: KeyboardEvent) => {
+    if (!event.isTrusted) return;
     if (this.overlay.contains(event)) return;
     const selecting = event.key === 'Shift' || (event.key === 'a' && (event.ctrlKey || event.metaKey));
     if (selecting) setTimeout(this.onSelectionSettled, 0);
@@ -509,8 +576,9 @@ export class SelectionTranslator {
       this.hideBar();
       return;
     }
-    if (this.settings.selectionMode === 'auto') void this.openCard(snapshot, true);
-    else if (this.settings.selectionMode === 'button') this.showBar(snapshot);
+    // Selecting a draft to copy it is not permission to send it.
+    if (this.settings.selectionMode === 'auto' && !snapshot.editing && !documentOptedOut()) void this.openCard(snapshot, true);
+    else if (this.settings.selectionMode === 'auto' || this.settings.selectionMode === 'button') this.showBar(snapshot);
   };
 
   private anchorRect(snapshot: Snapshot | null): DOMRect {
@@ -588,7 +656,12 @@ export class SelectionTranslator {
     language.title = t('翻译成');
     language.append(...LANGUAGES.map((lang) => new Option(lang.label, lang.code)));
 
-    if (!snapshot) language.value = this.settings.targetLang;
+    let target = this.settings.targetLang;
+    const setLanguage = (value: string) => {
+      target = value;
+      language.value = value;
+    };
+    setLanguage(target);
 
     const title = document.createElement('span');
     title.className = 'title';
@@ -610,7 +683,7 @@ export class SelectionTranslator {
         if (this.translation) void copyText(this.translation, this.overlay);
       }),
       button('speak-output', t('朗读译文'), t('朗读译文^button'), () => {
-        if (this.translation) void this.speak(this.translation, language.value);
+        if (this.translation) void this.speak(this.translation, target);
       }),
     );
     const engine = document.createElement('select');
@@ -621,7 +694,8 @@ export class SelectionTranslator {
     const chosen = initialEngine ?? (snapshot ? engineForScene(this.settings, 'selection') : this.settings.imageEngine);
     // A service still chosen but switched off is shown as such, not as an empty picker.
     if (![...engine.options].some((option) => option.value === chosen)) engine.append(new Option(engineLabel(this.settings, chosen), chosen));
-    engine.value = chosen;
+    let service = chosen;
+    engine.value = service;
     foot.append(engine);
     if (snapshot?.replace) {
       foot.append(
@@ -646,14 +720,28 @@ export class SelectionTranslator {
       if (this.card === card) this.keepInView(card);
     }).observe(card);
 
-    const run = () => void translate(language.value, engine.value, output);
-    language.addEventListener('change', run);
-    engine.addEventListener('change', run);
-    output.addEventListener('click', () => {
-      if (output.querySelector('.error')) run();
+    // The page can change the pickers in an open shadow tree. A different
+    // picker changing, a retry or the initial delay must not adopt that value.
+    const run = () => {
+      language.value = target;
+      engine.value = service;
+      void translate(target, service, output);
+    };
+    const bind = (picker: HTMLSelectElement, select: (value: string) => void) => {
+      const values = new Map([...picker.options].map(option => [option, option.value]));
+      picker.addEventListener('change', event => {
+        const option = picker.selectedOptions[0];
+        if (!event.isTrusted || !option || values.get(option) !== option.value) return;
+        select(option.value);
+        run();
+      });
+    };
+    bind(language, value => { target = value; });
+    bind(engine, value => { service = value; });
+    output.addEventListener('click', event => {
+      if (event.isTrusted && output.querySelector('.error')) run();
     });
-
-    return { card, language, output, run };
+    return { card, setLanguage, output, run };
   }
 
   /** auto: opened by the selection itself rather than asked for. */
@@ -662,6 +750,10 @@ export class SelectionTranslator {
     this.hideBar();
     this.closeCard();
     const ticket = this.request;
+    if (auto) {
+      const valid = snapshot.valid;
+      snapshot = { ...snapshot, valid: () => valid() && !documentOptedOut() && this.settings.selectionMode === 'auto' };
+    }
     // The page the text was taken from, before anything here waits.
     const address = location.href;
 
@@ -671,25 +763,26 @@ export class SelectionTranslator {
     source.title = t('展开或收起原文');
     source.addEventListener('click', () => source.classList.toggle('open'));
 
-    const { card, language, output, run } = this.mountCard(source, snapshot, (lang, engine, element) =>
+    const { card, setLanguage, output, run } = this.mountCard(source, snapshot, (lang, engine, element) =>
       this.translate(snapshot, lang, engine, element), preview === undefined ? undefined : this.settings.pageEngine);
 
     const target = this.settings.targetLang;
     if (preview !== undefined) {
-      language.value = target;
+      setLanguage(target);
       this.translation = preview;
       showTranslation(output, preview, target);
       return;
     }
     const flip = await inLanguage(snapshot.text, target);
     if (ticket !== this.request || this.card !== card) return;
-    language.value = flip ? alternateLanguage(target) : target;
+    setLanguage(flip ? alternateLanguage(target) : target);
     if (auto) {
       output.replaceChildren(Object.assign(document.createElement('span'), { className: 'spinner' }));
       await new Promise((resolve) => setTimeout(resolve, AUTO_SETTLE_MS));
       if (ticket !== this.request || this.card !== card) return;
       // The site moved to another page meanwhile, which may go by other rules: not asked by itself.
-      if (location.href !== address) {
+      if (location.href !== address || documentOptedOut() || this.settings.selectionMode !== 'auto' ||
+          this.readAllowed()?.text !== snapshot.text || !snapshot.valid()) {
         this.closeCard();
         return;
       }
@@ -699,7 +792,9 @@ export class SelectionTranslator {
 
   private async translate(snapshot: Snapshot, targetLang: string, engine: string, output: HTMLElement) {
     if (isFullscreen()) return;
-    const { text, around } = snapshot;
+    if (!snapshot.valid()) return this.closeCard();
+    const { text } = snapshot;
+    const around = snapshot.around?.();
     // A new language or service for the same card: the answer to the earlier choice is not wanted.
     this.callOff();
     const ticket = ++this.request;
@@ -713,22 +808,23 @@ export class SelectionTranslator {
     const { parts, lines } = splitLines(text);
     let response: TranslateResponse;
     try {
-      response = (await browser.runtime.sendMessage({
+      response = await sendChecked({
         type: 'translate',
         texts: lines,
         scene: 'selection',
         targetLang,
         engine,
-        title: document.title,
         around,
         job,
-      })) as TranslateResponse;
+      }, () => ticket === this.request && !isFullscreen() && snapshot.valid() &&
+        (!around || snapshot.around?.() === around));
     } catch (error) {
       response = { ok: false, error: (error as Error).message };
     }
     if (this.sentJob === job) this.sentJob = null;
     if (ticket !== this.request) return;
     if (isFullscreen()) return this.hush();
+    if (!snapshot.valid() || (response && !response.ok && response.frameBlocked)) return this.closeCard();
     if (response?.ok) {
       const translated = joinLines(parts, lines, response.translations);
       this.translation = translated;

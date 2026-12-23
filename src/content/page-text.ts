@@ -6,6 +6,10 @@ const LEFT_OUT = new Set(['script', 'style', 'noscript', 'template', 'textarea',
 /** Children as they are rendered: a shadow tree instead of the host's own, assigned nodes instead of a slot's. */
 function renderedChildren(element: Element): Iterable<Node> {
   if (element.shadowRoot) return element.shadowRoot.childNodes;
+  if (element.localName === 'details' && !element.hasAttribute('open')) {
+    const summary = element.querySelector(':scope > summary');
+    return summary ? [summary] : [];
+  }
   if (element.localName === 'slot') {
     const assigned = (element as HTMLSlotElement).assignedNodes();
     if (assigned.length > 0) return assigned;

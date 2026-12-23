@@ -1,4 +1,5 @@
 import { alignedText, hasMarkup } from '../lib/markup';
+import { closestAcross, CONTROL_SELECTOR } from './source-policy';
 import type { Passage, SourceText } from './model';
 
 export interface TextWrite extends SourceText {
@@ -54,6 +55,74 @@ export class TextWrites {
   }
 }
 
+// Only a guard for ambiguous multi-run content, not a check on the
+// correctness of ordinary translations or localized currency formatting.
+export function changedFigures(source: string, result: string): boolean {
+  if (!/\p{Nd}/u.test(source + result)) return false;
+  const signature = (s: string) =>
+    s.match(/[\p{Sc}%‰]|[+\-−]?(?:\p{Nd}+(?:[.,:]\p{Nd}+)*)/gu)?.join('|') ?? '';
+  return signature(source) !== signature(result);
+}
+
+const SYMBOL = /^(?:\p{Regional_Indicator}{2}|[\p{Extended_Pictographic}\u2190-\u21ff\u2900-\u297f]\ufe0f?)$/u;
+const MARKS = /[\p{Regional_Indicator}\p{Extended_Pictographic}\p{Emoji_Modifier}\u2190-\u21ff\u2900-\u297f\ufe0e\ufe0f\u200d]/gu;
+
+/** A lost or replaced flag is misleading in the reader as well as on the page. */
+export function changedSymbol(sources: SourceText[], value: string): boolean {
+  if (sources.length !== 2 || !sources.some(source => SYMBOL.test(source.value.trim()))) return false;
+  const marks = (text: string) => text.match(MARKS)?.join('') ?? '';
+  return marks(sources[0]!.value + sources[1]!.value) !== marks(value);
+}
+
+/** Only a static span at the very edge can serve as a fixed marker. Leave
+ * the span and the surrounding whitespace untouched. Never split a word. */
+function fixedEdge(host: Passage['host'], sources: SourceText[], value: string): string[] | null {
+  if (sources.length !== 2 || !(host instanceof HTMLElement) || !host.matches('td,th,p,li,dt,dd,h1,h2,h3,h4,h5,h6,div') ||
+      /[\r\n]/.test(value) || changedSymbol(sources, value)) return null;
+  const first = sources[0]!;
+  const last = sources[1]!;
+  const leading = last.parent === host;
+  const marker = leading ? first : last;
+  const label = leading ? last : first;
+  const span = marker.node.parentElement;
+  if (!span || span.localName !== 'span' || span.parentElement !== host || span.childNodes.length !== 1 ||
+      label.parent !== host || marker.link || label.link || closestAcross(span, CONTROL_SELECTOR) ||
+      span.onclick || host.onclick || getComputedStyle(host).cursor === 'pointer') return null;
+  const literal = marker.value.trim();
+  const count = !leading && /^\d{1,6}$/.test(literal) && /\s$/.test(label.value) &&
+    /^[\p{L}\p{M} ]+$/u.test(label.value);
+  if (!count && !SYMBOL.test(literal)) return null;
+  const words = value.trim();
+  if (!(leading ? words.startsWith(literal) : words.endsWith(literal))) return null;
+  const translation = (leading ? words.slice(literal.length) : words.slice(0, -literal.length)).trim();
+  if (!/\p{L}/u.test(translation) || changedFigures(label.value, translation)) return null;
+  if (count && !/^[\p{L}\p{M} ]+$/u.test(translation)) return null;
+  return leading
+    ? [marker.value.trimStart(), label.value.match(/^\s*/u)![0] + translation]
+    : [translation + label.value.match(/\s*$/u)![0], marker.value.trimEnd()];
+}
+
+/** A colon introducing a subtitle is an explicit boundary. Never guess
+ * a split position between separate words or comment-delimited Text nodes. */
+function subtitle(sources: SourceText[], value: string): string[] | null {
+  if (sources.length !== 2 || /[\r\n]/.test(value)) return null;
+  const first = sources[0]!;
+  const second = sources[1]!;
+  if (first.link || second.link || !/^[:：]/.test(second.value.trim()) ||
+      /[:：\r\n]/.test(first.value + second.value.trim().slice(1))) return null;
+  for (const { node } of sources) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest('button,input,label,select,summary,[onclick],[tabindex],[contenteditable],' +
+        '[role="button"],[role="option"],[role="tab"],[role="menuitem"],[role="link"],[aria-controls]')) return null;
+  }
+  // Do not allow a colon to transfer an amount to a different semantic run.
+  const pieces = /^([^:：\r\n]+)([:：][^:：\r\n]+)$/.exec(value.trim());
+  if (!pieces || !pieces[1]!.trim() || !pieces[2]!.slice(1).trim()) return null;
+  const values = [pieces[1]!, pieces[2]!];
+  return sources.every((source, i) => !changedFigures(source.value, values[i]!))
+    ? values : null;
+}
+
 /** Reject ambiguous runs rather than merging Text nodes or moving links. */
 export function planText({ host, parts, payload, sources }: Passage, value: string): TextWrite[] | null {
   if (!sources?.length || !value.trim()) return null;
@@ -68,7 +137,8 @@ export function planText({ host, parts, payload, sources }: Passage, value: stri
   }
   const runs = sources.length === 1 && !parts.size && !hasMarkup(payload) && !hasMarkup(value)
     ? [value.trim()]
-    : alignedText(payload, value, sources.map(s => s.value));
+    : alignedText(payload, value, sources.map(s => s.value)) ??
+      (!parts.size && !hasMarkup(payload) && !hasMarkup(value) ? subtitle(sources, value) ?? fixedEdge(host, sources, value) : null);
   if (!runs) return null;
   return sources.map((source, i) => {
     // Only whitespace outside the passage belongs to the page. Inside markup

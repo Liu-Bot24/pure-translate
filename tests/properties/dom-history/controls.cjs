@@ -9,11 +9,12 @@ async function identicalInput(env, n) {
   focus(field);
   const control = Object.create(load('src/content/input-translate').InputTranslator.prototype);
   control.settings = { inputLang: 'en' };
+  control.policy = { allowedSelection: () => true };
   control.listening = true;
   control.showToast = control.hideToast = () => {};
 
   const writes = [];
-  const target = { element: field, read: () => field.value, write: value => writes.push(value) };
+  const target = { element: field, nodes: () => [field], read: () => field.value, write: value => writes.push(value) };
   for (const answer of [text, 'translated ' + n]) {
     browser.runtime.sendMessage = async () => ({ ok: true, translations: [answer] });
     await control.translate(target, text);
@@ -28,7 +29,7 @@ async function selectionDirection({ load, document, browser }, n) {
   control.callOff = () => {};
   browser.runtime.sendMessage = async () => ({ ok: true, translations: ['word ' + n] });
   const output = document.createElement('div');
-  await control.translate({ text: 'original ' + n }, target, 'fixture', output);
+  await control.translate({ text: 'original ' + n, valid: () => true }, target, 'fixture', output);
   assert.equal(output.lang, target);
   assert.equal(output.dir, target === 'ar' ? 'rtl' : 'auto');
 }
@@ -43,7 +44,7 @@ function fullscreenCard({ load, document, mount, overlay }, n) {
   const before = root.innerHTML;
   overlay.isFullscreen = () => true;
   try {
-    const actions = [() => control.onMouseDown({}), () => control.onKeyDown({ key: 'Escape' }), () => control.closeAll(), () => control.onScroll()];
+    const actions = [() => control.onMouseDown({ isTrusted: true }), () => control.onKeyDown({ key: 'Escape' }), () => control.closeAll(), () => control.onScroll()];
     actions[n % actions.length]();
     assert.equal(root.innerHTML, before, 'dismissal cannot remove a card or bar during fullscreen');
   } finally {
@@ -65,13 +66,13 @@ function hoverWhileTyping({ load, document, window, focus }, n, focusMoved) {
     { paragraphKey: key }, { translateParagraphAt: () => calls++ },
   );
   try {
-    control.onKeyDown({ key, repeat: false });
+    control.onKeyDown({ isTrusted: true, key, repeat: false });
     if (focusMoved) {
       requireFixture(fire, 'hover timer must be pending before focus moves');
       focus(field);
     }
     fire?.();
-    control.onMouseMove({ clientX: n * 2, clientY: n * 3 });
+    control.onMouseMove({ isTrusted: true, clientX: n * 2, clientY: n * 3 });
     assert.equal(calls, 0, 'hover may not start or continue while typing');
   } finally {
     control.destroy();
@@ -107,7 +108,7 @@ function paragraphAtCaret({ load, mount, focus, document }, n) {
     constructor(start, end) {
       this.startOffset = start;
       this.endOffset = end;
-      this.startContainer = this.endContainer = node;
+      this.commonAncestorContainer = this.startContainer = this.endContainer = node;
     }
     cloneRange() { return new FieldRange(this.startOffset, this.endOffset); }
     setEnd(_node, end) { this.endOffset = end; }
@@ -120,11 +121,14 @@ function paragraphAtCaret({ load, mount, focus, document }, n) {
     modify(_action, direction) { range = direction === 'backward' ? new FieldRange(0, offset) : new FieldRange(offset, text.length); },
   };
   document.getSelection = () => selection;
-  const control = new (load('src/content/input-translate').InputTranslator)({ inputLang: 'en', inputShortcut: 'Alt+Backquote' });
+  const control = new (load('src/content/input-translate').InputTranslator)(
+    { inputLang: 'en', inputShortcut: 'Alt+Backquote' },
+    { allowedSelection: nodes => nodes.length === 1 && (nodes[0] === editor || nodes[0] === node) },
+  );
   let sent;
   control.translate = (_target, source) => { sent = source; };
   try {
-    control.onKeyDown({ key: String.fromCharCode(96), code: 'Backquote', altKey: true, getModifierState: () => false, preventDefault() {}, stopPropagation() {} });
+    control.onKeyDown({ isTrusted: true, key: String.fromCharCode(96), code: 'Backquote', altKey: true, getModifierState: () => false, preventDefault() {}, stopPropagation() {} });
     assert.equal(sent, text);
     assert.equal(range.startOffset, offset);
     assert.equal(range.endOffset, offset);

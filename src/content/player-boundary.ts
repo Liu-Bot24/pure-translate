@@ -44,7 +44,7 @@ export function parentAcross(node: Node): Element | null {
 }
 
 /** Where node is rendered: the slot it is assigned to, otherwise its parent. */
-function renderedIn(node: Node): Element | null {
+export function renderedIn(node: Node): Element | null {
   return (node as Partial<Element>).assignedSlot ?? parentAcross(node);
 }
 

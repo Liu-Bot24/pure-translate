@@ -1,6 +1,7 @@
-import { isControlLabel, isTranslatableText } from '../lib/text-filter';
+import { isControlLabel, isReaderLabel, isTranslatableText } from '../lib/text-filter';
 import { TRANSLATION_TAG, isShortLabel, type Host, type Part, type Passage, type SourceText } from './model';
 import { OVERLAY_TAG } from './overlay';
+import { masked } from './source-policy';
 import { parentAcross } from './player-boundary';
 
 export interface SegmenterPolicy {
@@ -29,7 +30,7 @@ export interface Segmenter {
       the shadow root when none is met inside a shadow tree. */
   hostOf(node: Node): Host | null;
   /** Whether an automatic scan may start here: the host and every ancestor, across shadow roots, allow it. */
-  canScan(host: Host): boolean;
+  canScan(host: Host, explicit?: boolean): boolean;
   /** The host's own passages. With descend, also the hosts to read next: its open shadow root (after
       policy.shadow(root)) first, then nested hosts in document order. */
   read(host: Host, descend: boolean): { passages: Passage[]; children: Host[] };
@@ -166,6 +167,9 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     const tag = element.localName;
     if (tag === 'br') return LINE_BREAK; // also when CSS hides it
     if (UNRENDERED.has(tag)) return SKIPPED;
+    const parent = element.parentElement;
+    if (parent?.localName === 'details' && !parent.hasAttribute('open') &&
+        (tag !== 'summary' || parent.querySelector(':scope > summary') !== element)) return SKIPPED;
     // A slot with assigned nodes does not render its own children.
     if (ANNOTATION.has(tag) || (tag === 'slot' && (element as HTMLSlotElement).assignedNodes().length > 0)) return ASIDE;
     // Next to a shadow tree only what is slotted renders, yet the rest still has a computed style.
@@ -179,21 +183,27 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       const classes = element.getAttribute('class') ?? '';
       if (SCREEN_READER_ONLY.test(classes)) return ASIDE;
       formula ||= FORMULA.test(classes);
-      concealed = element.getAttribute('aria-hidden') === 'true';
+      concealed = element.getAttribute('aria-hidden')?.toLowerCase() === 'true';
       verbatim ||=
-        tag !== 'html' && tag !== 'body' && (element.getAttribute('translate') === 'no' || NO_TRANSLATE.test(classes));
+        tag !== 'html' && tag !== 'body' && (element.getAttribute('translate')?.toLowerCase() === 'no' || NO_TRANSLATE.test(classes));
     }
     // The effective value: inherited, switched off by contenteditable=false, on everywhere under designMode.
-    if (policy.excluded(element) || (element as HTMLElement).isContentEditable) return WALLED;
-    if (SITE_FRAME.has(tag) && policy.contentOnly() && !element.closest(MAIN_CONTENT)) {
-      return concealed || verbatim ? WALLED : SKIPPED_FRAME;
-    }
+    if (policy.excluded(element) || (element as HTMLElement).isContentEditable ||
+        element.hasAttribute('inert') || element.getAttribute('role')?.toLowerCase() === 'textbox') return WALLED;
 
     const style = getComputedStyle(element);
     const display = style.display;
     if (display === 'none') policy.hidden(element);
     // No display at all: not in a document.
-    if (display === 'none' || display === '') return SKIPPED;
+    if (display === 'none' || display === '' || element.hasAttribute('hidden') ||
+        style.contentVisibility === 'hidden' || masked(style)) return SKIPPED;
+    if (style.opacity === '0') {
+      policy.invisible(element);
+      return SKIPPED;
+    }
+    if (SITE_FRAME.has(tag) && policy.contentOnly() && !element.closest(MAIN_CONTENT)) {
+      return concealed || verbatim || style.visibility !== 'visible' ? WALLED : SKIPPED_FRAME;
+    }
     if (style.visibility !== 'visible') {
       policy.invisible(element);
       return UNSEEN;
@@ -259,6 +269,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   let slots: Slot[] = [];
   let sources: SourceText[] = [];
   let live = 0;
+  let missingPlaceholder = false;
   /** Counts what went into the payload: words and atoms. */
   let content = 0;
   let textGap = 0;
@@ -280,6 +291,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     slots = [];
     sources = [];
     live = content = textGap = payloadGap = 0;
+    missingPlaceholder = false;
     spaced = beforeBox = afterBox = false;
     first = last = null;
     decoration = false;
@@ -361,7 +373,9 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
 
   function addAtom(element: Element, words: string, media: boolean): void {
     if (live >= MAX_PARTS) {
-      if (words !== '') addWords(words);
+      // Never fall back to unescaped, verbatim page content. An omitted
+      // code/opt-out token would also change the meaning of the sentence.
+      missingPlaceholder = true;
       return;
     }
     if (words !== '') standApart(words);
@@ -475,11 +489,56 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
   }
 
+  // Recognize an ordinal by the surrounding contents list, not merely by
+  // its letters. "I" is also a pronoun and MIX is an ordinary word.
+  function ordinal(link: Element | null, decimal: boolean): number {
+    if (!link?.matches('a[href^="#"]') || !(link.firstChild instanceof Text)) return 0;
+    const marker = policy.readText(link.firstChild).trim().replace(/[.)]$/, '');
+    if (decimal) return /^[1-9]\d{0,2}$/.test(marker) ? Number(marker) : 0;
+    if (!marker || !/^X{0,3}(?:IX|IV|V?I{0,3})$/.test(marker)) return 0;
+    const values = { I: 1, V: 5, X: 10 } as Record<string, number>;
+    return [...marker].reduce((sum, ch, i) => {
+      const n = values[ch]!;
+      return sum + (n < (values[marker[i + 1]!] ?? 0) ? -n : n);
+    }, 0);
+  }
+
+  function numberedLink(): boolean {
+    if (sources.length !== 2 || slots.length) return false;
+    const index = sources[0]!;
+    const title = sources[1]!;
+    const link = index.link;
+    if (!link || link !== title.link || link.firstChild !== index.node || title.parent !== link ||
+        !link.closest('nav,[role="navigation"]')) return false;
+    const decimal = /^\d/.test(index.value.trim());
+    const position = ordinal(link, decimal);
+    if (!position || !((position > 1 && ordinal(link.previousElementSibling, decimal) === position - 1) ||
+        ordinal(link.nextElementSibling, decimal) === position + 1)) return false;
+    let separator = false;
+    for (let n = index.node.nextSibling; n && n !== title.node; n = n.nextSibling) {
+      if (n.nodeType === 8 || (n.nodeType === 3 && !n.textContent?.trim())) continue;
+      if (separator || !(n instanceof HTMLElement) || n.localName !== 'span' ||
+          n.getAttribute('aria-hidden') !== 'true' || n.childElementCount ||
+          n.matches('[role],[tabindex],[onclick]') || !/^[·•]?$/.test(n.textContent.trim())) return false;
+      separator = true;
+    }
+    return separator;
+  }
+
   function finish(host: Host, sameLine: boolean, fillsHost: boolean, passages: Passage[], control: boolean): void {
+    if (numberedLink()) {
+      sources = sources.slice(1);
+      text = sources[0]!.value.trim().replace(COLLAPSIBLE_RUN, ' ');
+      fillsHost = false;
+    }
     // A flex control often wraps its label in a blockified span.
     const option = () => control || (host instanceof Element && host.localName === 'span' &&
       !!host.parentElement && isControl(host.parentElement));
-    if (text.length >= policy.minLength() && (isTranslatableText(text) || (isControlLabel(text) && option()))) {
+    if (!missingPlaceholder && sources.length && text.length >= policy.minLength()) {
+      const normal = isTranslatableText(text) || (isControlLabel(text) && option());
+      const separateOnly = !normal && !policy.contentOnly() && sources.length === 1 && !slots.length &&
+        isReaderLabel(text) && (option() || !!sources[0]!.link?.hasAttribute('href'));
+      if (!normal && !separateOnly) return reset();
       const parts = new Map<number, Part>();
       const kept = slots.filter((slot) => slot.open >= 0);
       const only = kept.length === 1 ? kept[0] : undefined;
@@ -501,7 +560,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       const label = isShortLabel(text);
       // trimEnd: a group without words may have left the space written ahead of it.
       const payload = slots.length > 0 ? pieces.join('').trimEnd() : text;
-      passages.push({ host, nodes, sources, text, payload, parts, envelope, fillsHost: fillsHost && !decoration, sameLine: sameLine || label });
+      passages.push({ host, nodes, sources, text, payload, parts, envelope, separateOnly, fillsHost: fillsHost && !decoration, sameLine: sameLine || label });
     }
     reset();
   }
@@ -543,17 +602,23 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       return null;
     },
 
-    canScan(host) {
+    canScan(host, explicit = false) {
       if (!host.isConnected) return false;
       if (host.nodeType === Node.ELEMENT_NODE) {
-        const { kind } = classify(host as Element);
-        if (kind !== BLOCK && kind !== INLINE) return false;
+        const info = classify(host as Element);
+        if (info.kind !== BLOCK && info.kind !== INLINE && !(explicit && info === SKIPPED_FRAME)) return false;
       }
       const above: Info[] = [];
       let allowed = true;
       for (let at = parentAcross(host); at; at = parentAcross(at)) {
         const info = classify(at);
-        if (info === UNSEEN && at.getAttribute('aria-hidden') !== 'true') continue;
+        if (info === UNSEEN && !at.matches('[aria-hidden="true" i],[translate="no" i],.notranslate')) continue;
+        // An explicit selection can cross the main-content preference only.
+        // Its result must never populate the cache used by automatic scans.
+        if (explicit) {
+          if (info !== SKIPPED_FRAME && info.kind !== BLOCK && info.kind !== INLINE) return false;
+          continue;
+        }
         if (info.kind !== BLOCK && info.kind !== INLINE) allowed = false;
         else if (info.scannable === undefined) above.push(info);
         else allowed = info.scannable;
@@ -578,8 +643,10 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
         children.push(root);
       }
       let divided = false;
+      const collapsed = element?.localName === 'details' && !element.hasAttribute('open');
       reset();
       for (let node = host.firstChild; node; node = node.nextSibling) {
+        if (collapsed && node.nodeType === Node.TEXT_NODE) continue;
         const before = content;
         if (node.nodeType === Node.TEXT_NODE) {
           // Next to a shadow tree only slotted text is rendered.

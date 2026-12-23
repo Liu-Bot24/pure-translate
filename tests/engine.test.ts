@@ -775,6 +775,19 @@ describe('translation routing', () => {
     expect(pageAddress('https://x.test/#/inbox')).toBe('https://x.test/#/inbox');
   });
 
+  it('never carries notes between different endings or amounts in the same page excerpt', async () => {
+    const reader = vi.fn(async () => '{"summary":"One account","domain":"","terms":[]}');
+    const settings = resolveSettings(withProviders([llm('a')], { pageEngine: 'provider:a' }), URL_A);
+    const contexts = new ContextService(new PersistentCache(), reader);
+    const prefix = 'The monthly statement starts on this page. '.repeat(18);
+    const prepare = (tail: string) => contexts.prepare({ url: URL_A, title: '', description: '', text: prefix + tail }, settings);
+    const first = await prepare('North account 100');
+    expect((await prepare('North account 100')).key).toBe(first.key);
+    expect((await prepare('South account 100')).key).not.toBe(first.key);
+    expect((await prepare('North account 101')).key).not.toBe(first.key);
+    expect(reader).toHaveBeenCalledTimes(3);
+  });
+
   it('remembers that a page could not be read, across restarts, and tries again later', async () => {
     let now = 1_000_000;
     const read = vi.fn(async () => 'sorry, no json here');
@@ -896,6 +909,20 @@ describe('requests that are no longer wanted', () => {
       new TranslationService().translate(['Hi'], resolveSettings(settings, URL_A), { scene: 'page' }, { signal: controller.signal }),
     ).rejects.toBeInstanceOf(CancelledError);
     expect(calls).toHaveLength(0);
+  });
+
+  it('revalidates every attempt and does not bill a revoked retry', async () => {
+    const calls = stubFetch(() => new Response('busy', { status: 503 }));
+    const settings = withProviders([llm('a')], { pageEngine: modelRef('a', 'm1') });
+    const request = vi.fn();
+    const validate = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const control = { validate, meter: { request, read: vi.fn(), reused: vi.fn() } };
+    await expect(
+      new TranslationService().translate(['Daily statement'], resolveSettings(settings, URL_A), { scene: 'page' }, control),
+    ).rejects.toBeInstanceOf(CancelledError);
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
   });
 
   it('retries a failed request by itself, not the whole batch', async () => {

@@ -135,6 +135,9 @@ function RuleEditor({ rule, settings, onChange, onDelete }: PageProps & { rule: 
           <Field label={t('不翻译这些区域')} hint={t('CSS 选择器，与内置规则一起生效。')} block>
             <TextInput value={rule.exclude} invalid={!isValidSelector(rule.exclude)} placeholder={t('CSS 选择器，多个用逗号分隔')} onCommit={(exclude) => onChange({ exclude: exclude.trim() })} />
           </Field>
+          {(!isValidSelector(rule.include) || !isValidSelector(rule.exclude)) && (
+            <p class="small" role="alert">{t('区域选择器无效。请修正或清空，否则本网站会暂停文字翻译。')}</p>
+          )}
           <Field label={t('此网站的 CSS')} block>
             <TextArea label={t('此网站的 CSS')} mono rows={2} value={rule.css} placeholder={t('只在此网站生效的样式规则')} onCommit={(css) => onChange({ css })} />
           </Field>

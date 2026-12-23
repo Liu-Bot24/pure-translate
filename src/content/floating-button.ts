@@ -102,7 +102,7 @@ export class FloatingButton {
     const button = document.createElement('button');
     button.className = className;
     button.append(content);
-    button.addEventListener('click', onClick);
+    button.addEventListener('click', event => { if (event.isTrusted) onClick(); });
     return button;
   }
 
@@ -218,6 +218,7 @@ export class FloatingButton {
   }
 
   private onPointerDown = (event: PointerEvent) => {
+    if (!event.isTrusted) return;
     const startX = event.clientX;
     const startY = event.clientY;
     const startTop = this.dock.getBoundingClientRect().top;
@@ -240,7 +241,8 @@ export class FloatingButton {
       this.ball.removeEventListener('pointercancel', cancel);
       this.dock.classList.remove('dragging');
     };
-    const up = () => {
+    const up = (e: PointerEvent) => {
+      if (!e.isTrusted || e.pointerId !== event.pointerId) return;
       end();
       if (!dragged) {
         this.actions.toggle();

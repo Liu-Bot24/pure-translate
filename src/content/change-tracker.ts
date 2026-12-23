@@ -10,6 +10,7 @@ export interface PageChanges {
   editable: Set<Element>;
   /** Elements that switched into or out of aria-hidden="true". */
   ariaChanged: Set<Element>;
+  scopeChanged: Set<Element>;
 }
 
 export interface ChangeTracker {
@@ -17,7 +18,7 @@ export interface ChangeTracker {
   watch(root: ShadowRoot): void;
   add(element: Element): void;
   readonly pending: boolean;
-  readonly ariaPending: boolean;
+  readonly scopePending: boolean;
   /** Reads what the page did up to this moment, without handing it over. */
   flush(): void;
   /** Runs our own writes: what the page did before them is read first, and their text edits are nobody else's. */
@@ -32,7 +33,7 @@ const WATCHED: MutationObserverInit = {
   childList: true,
   characterData: true,
   // Only these attributes, so that other attribute churn on the page costs nothing.
-  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'href'],
+  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'href', 'role', 'inert', 'translate', 'class', 'open', 'hidden'],
   attributeOldValue: true,
   subtree: true,
 };
@@ -57,6 +58,7 @@ export function createChangeTracker(options: {
   let displaced = new Set<Element>();
   let editable = new Set<Element>();
   let ariaChanged = new Set<Element>();
+  let scopeChanged = new Set<Element>();
   let ariaMenus = new WeakSet<Element>();
   let detached = false;
 
@@ -65,6 +67,10 @@ export function createChangeTracker(options: {
     let found = false;
     for (const record of records) {
       const { type, target, addedNodes, removedNodes } = record;
+      // Drop ordinary class churn before touching ancestors or scheduling scans.
+      if (record.attributeName === 'class' &&
+          /(?:^|\s)notranslate(?:\s|$)/.test(record.oldValue ?? '') ===
+          (target as Element).classList.contains('notranslate')) continue;
       if ((isElement(target) ? target : target.parentElement)?.closest(OURS)) continue;
       if (type === 'characterData') {
         if (!isText(target) || ours) continue;
@@ -75,7 +81,18 @@ export function createChangeTracker(options: {
       }
       if (type === 'attributes') {
         const element = target as Element;
-        if (record.attributeName === 'href') {
+        const name = record.attributeName;
+        if (name === 'open' && element.localName !== 'details' && element.localName !== 'dialog') continue;
+        if (name === 'class' || name === 'role' || name === 'translate' || name === 'inert' ||
+            name === 'open' || name === 'hidden') {
+          if (name !== 'class' && record.oldValue === element.getAttribute(name)) continue;
+          // A former button can now be one inline fragment of its parent's
+          // sentence. Release the old child as well as rescanning its parent.
+          scopeChanged.add(element);
+          arrived.add(element);
+          touched.add(element);
+          if (element.parentNode) touched.add(element.parentNode);
+        } else if (name === 'href') {
           if (element.localName !== 'a' || element.getAttribute('href') === record.oldValue) continue;
           touched.add(element);
         } else if (record.attributeName === 'aria-hidden') {
@@ -131,6 +148,7 @@ export function createChangeTracker(options: {
     displaced = new Set();
     editable = new Set();
     ariaChanged = new Set();
+    scopeChanged = new Set();
     detached = false;
   }
 
@@ -152,14 +170,14 @@ export function createChangeTracker(options: {
     get pending() {
       return detached || arrived.size > 0 || touched.size > 0 || displaced.size > 0 || editable.size > 0 || ariaChanged.size > 0;
     },
-    get ariaPending() {
-      return ariaChanged.size > 0;
+    get scopePending() {
+      return ariaChanged.size > 0 || scopeChanged.size > 0;
     },
     take() {
       collect(observer.takeRecords());
       const changes = {
         arrived: connected(arrived), touched: connected(touched), displaced, detached, editable,
-        ariaChanged: connected(ariaChanged),
+        ariaChanged: connected(ariaChanged), scopeChanged: connected(scopeChanged),
       };
       reset();
       return changes;

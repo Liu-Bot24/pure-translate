@@ -1,3 +1,9 @@
+/** Chromium may collapse the document range at a shadow host. */
+export function selectionFor(node: Node): Selection | null {
+  const root = node.getRootNode() as Document | (ShadowRoot & { getSelection?(): Selection | null });
+  return root.getSelection?.() ?? document.getSelection?.();
+}
+
 /** Nonblank text covered by a selection. A triple-click often ends at offset zero of the next paragraph. */
 export function textNodesIn(range: Range): Text[] {
   const root = range.commonAncestorContainer;

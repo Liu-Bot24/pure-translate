@@ -53,6 +53,7 @@ export class ParagraphHotkey {
   }
 
   private onMouseMove = (event: MouseEvent) => {
+    if (!event.isTrusted) return;
     this.x = event.clientX;
     this.y = event.clientY;
     // The page may have put the keyboard into a field since the key went down.
@@ -60,7 +61,7 @@ export class ParagraphHotkey {
   };
 
   private onKeyDown = (event: KeyboardEvent) => {
-    if (event.repeat) return;
+    if (!event.isTrusted || event.repeat) return;
     if (event.key !== this.settings.paragraphKey) {
       // Any other key means a shortcut, not a hover.
       this.cancel();
