@@ -11,10 +11,13 @@ import { RateLimiter } from '../src/lib/rate-limit';
 import { autoTranslatePatch, dropEngines, resolveSettings, scopedPatch, startsByItself, urlMatches } from '../src/lib/rules';
 import { engineChoices, HealthTracker, imageEngineChoices, imageTranslationOn, modelRef, resolveEngine } from '../src/lib/router';
 import {
+  BILIBILI_ID,
+  BILIBILI_MODELS,
   createModel,
   createProvider,
   DEFAULT_SETTINGS,
   exportSettings,
+  FREE_POOL_ENGINE,
   isOlderVersion,
   normalizeSettings,
   parseHeaders,
@@ -90,12 +93,12 @@ describe('settings migration', () => {
   it('keeps a Google user on Google and adds no empty model provider', () => {
     const settings = normalizeSettings({ provider: 'google', llm: { baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'x' } });
     expect(settings.pageEngine).toBe('provider:google');
-    expect(settings.providers.map((item) => item.id)).toEqual(['google', 'microsoft']);
+    expect(settings.providers.map((item) => item.id)).toEqual(['google', 'microsoft', BILIBILI_ID]);
   });
 
   it('leaves current settings alone and always keeps the free translators', () => {
     const settings = normalizeSettings({ version: 2, providers: [llm('a')], pageEngine: 'provider:a' });
-    expect(settings.providers.map((item) => item.id)).toEqual(['google', 'microsoft', 'a']);
+    expect(settings.providers.map((item) => item.id)).toEqual(['google', 'microsoft', BILIBILI_ID, 'a']);
     expect(settings.pageEngine).toBe('provider:a');
   });
 
@@ -439,12 +442,15 @@ describe('engine resolution', () => {
     const settings = withProviders([llm('a', { models: [createModel('m1'), createModel('off', { enabled: false })] })], {
       pools: [{ id: 'p', name: 'P', strategy: 'failover', members: [] }],
     });
-    expect(engineChoices(settings).map((choice) => choice.ref)).toEqual(['provider:google', 'provider:microsoft', 'model:a/m1', 'pool:p']);
+    expect(engineChoices(settings).map((choice) => choice.ref)).toEqual([
+      'provider:google', 'provider:microsoft', ...BILIBILI_MODELS.map(id => modelRef(BILIBILI_ID, id)), 'model:a/m1', 'pool:p',
+    ]);
   });
 
   it('offers image translation only while switched on with a usable model', () => {
-    expect(imageTranslationOn(DEFAULT_SETTINGS)).toBe(false);
-    expect(imageTranslationOn(withProviders([llm('a')]))).toBe(false);
+    expect(imageTranslationOn(DEFAULT_SETTINGS)).toBe(true);
+    expect(imageTranslationOn({ ...DEFAULT_SETTINGS, imageEngine: '' })).toBe(false);
+    expect(imageTranslationOn(withProviders([llm('a')], { imageEngine: '' }))).toBe(false);
     const on = withProviders([llm('a')], { imageEngine: 'model:a/m1' });
     expect(imageEngineChoices(on).map((choice) => choice.ref)).not.toContain('provider:google');
     expect(imageTranslationOn(on)).toBe(true);
@@ -485,11 +491,11 @@ describe('free translators', () => {
     expect(call!.headers).toBeUndefined();
   });
 
-  it('back each other up by default', async () => {
+  it('back each other up in the existing free pool', async () => {
     const calls = stubFetch(({ url }) =>
       url.includes('googleapis') ? new Response('gone', { status: 404 }) : new Response(JSON.stringify([{ translations: [{ text: '你好' }] }]), { status: 200 }),
     );
-    const settings = resolveSettings(DEFAULT_SETTINGS, URL_A);
+    const settings = resolveSettings({ ...DEFAULT_SETTINGS, pageEngine: FREE_POOL_ENGINE }, URL_A);
     expect(await new TranslationService().translate(['Hello'], settings, { scene: 'page' })).toEqual(['你好']);
     expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['translate.googleapis.com', 'edge.microsoft.com']);
   });
@@ -498,7 +504,8 @@ describe('free translators', () => {
     const calls = stubFetch(({ url }) =>
       new Response(JSON.stringify(url.includes('googleapis') ? [['']] : [{ translations: [{ text: '你好' }] }]), { status: 200 }),
     );
-    expect(await new TranslationService().translate(['Hello'], resolveSettings(DEFAULT_SETTINGS, URL_A), { scene: 'page' })).toEqual(['你好']);
+    const pool = resolveSettings({ ...DEFAULT_SETTINGS, pageEngine: FREE_POOL_ENGINE }, URL_A);
+    expect(await new TranslationService().translate(['Hello'], pool, { scene: 'page' })).toEqual(['你好']);
     expect(calls.map((call) => new URL(call.url).hostname)).toEqual(['translate.googleapis.com', 'edge.microsoft.com']);
     const googleOnly = resolveSettings({ ...DEFAULT_SETTINGS, pageEngine: 'provider:google' }, URL_A);
     await expect(new TranslationService().translate(['Hello'], googleOnly, { scene: 'page' })).rejects.toThrow('返回格式异常');

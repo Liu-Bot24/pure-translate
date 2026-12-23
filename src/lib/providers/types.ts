@@ -50,10 +50,12 @@ export interface TranslateRequest {
   prompt: PromptInput;
   /** Keep a finished subrequest if one of its siblings fails. */
   onPartial?: (source: string, translation: string) => void;
+  /** Last-resort evidence only. A regular answer from any target still wins. */
+  onCandidate?: (source: string, translation: string) => void;
 }
 
 export async function translateParts(
-  groups: string[][], translate: (group: string[]) => Promise<string[]>, onPartial: TranslateRequest['onPartial'],
+  groups: string[][], translate: (group: string[], index: number) => Promise<string[]>, onPartial: TranslateRequest['onPartial'],
 ): Promise<string[]> {
   const results = await Promise.allSettled(groups.map(translate));
   const failure = results.find((result) => result.status === 'rejected');
@@ -99,6 +101,8 @@ export class ProviderError extends Error {
     super(message);
   }
 }
+
+export class ReplyFormatError extends ProviderError {}
 
 /** The answer is no longer wanted, so the request was never sent. Not a failure of anything. */
 export class CancelledError extends Error {

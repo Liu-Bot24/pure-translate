@@ -7,7 +7,7 @@ import { IDLE_PAGE_STATE, type TabState, type Usage } from '@/lib/messages';
 import { allPrompts, promptName } from '@/lib/prompts';
 import { resolveEngine } from '@/lib/router';
 import { autoTranslatePatch, engineForScene, resolveSettings, scopedPatch, startsByItself } from '@/lib/rules';
-import { DISPLAY_MODE_LABELS, normalizeHost, PARAGRAPH_KEY_LABELS, siteMatches, type DisplayMode, type ParagraphKey } from '@/lib/settings';
+import { canReadContext, DISPLAY_MODE_LABELS, normalizeHost, PARAGRAPH_KEY_LABELS, siteMatches, type DisplayMode, type ParagraphKey } from '@/lib/settings';
 import { AUTHOR_LINK, EngineSelect, Icon, LanguageSelect, Segmented, Select, Switch } from '@/ui/components';
 import { useSettings } from '@/ui/hooks';
 import { Key, keyLabel, UNDO_KEY, useBrowserShortcuts } from '@/ui/shortcuts';
@@ -111,9 +111,9 @@ function App() {
 
   const floatingHidden = !!host && siteMatches(host, settings.floatingHiddenSites);
   const pageEngine = engineForScene(effective, 'page');
-  let usesPrompt = false;
+  let supportsContext = false;
   try {
-    usesPrompt = resolveEngine(effective, pageEngine).usesPrompt;
+    supportsContext = resolveEngine(effective, pageEngine).targets.some(({ provider }) => canReadContext(provider));
   } catch {
     // An unusable engine is reported when it is used.
   }
@@ -234,12 +234,12 @@ function App() {
           </div>
           <div class="pop-row">
             <span class="label">{t('智能上下文')}</span>
-            <span class="muted small">{usesPrompt ? t('先读页面再翻译') : t('大模型才可用')}</span>
+            <span class="muted small">{supportsContext ? t('先读页面再翻译') : t('当前服务不支持预读')}</span>
             <span class="end">
               <Switch
                 label={t('智能上下文')}
-                checked={usesPrompt && effective.smartContext.enabled}
-                disabled={!usesPrompt}
+                checked={supportsContext && effective.smartContext.enabled}
+                disabled={!supportsContext}
                 onChange={(enabled) => void scoped({ smartContext: enabled })}
               />
             </span>

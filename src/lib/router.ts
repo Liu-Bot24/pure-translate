@@ -1,5 +1,5 @@
 import type { ModelConfig, PoolStrategy, ProviderConfig, Settings } from './settings';
-import { isLlmProvider, poolName, providerName, readsImages } from './settings';
+import { canReadContext, isLlmProvider, poolName, providerName, readsImages } from './settings';
 import { t } from './i18n';
 import { digest } from './prompts';
 import { ProviderError } from './providers/types';
@@ -62,6 +62,7 @@ function isSwitchedOff({ provider, model }: EngineTarget): boolean {
 function resolveTarget(settings: Settings, ref: string): EngineTarget | null {
   const target = lookUpTarget(settings, ref);
   if (!target || isSwitchedOff(target)) return null;
+  if (target.provider.kind === 'bilibili' && !target.model) return null;
   if (isLlmProvider(target.provider) && !target.modelId) return null;
   return target;
 }
@@ -88,7 +89,7 @@ export function resolveEngine(settings: Settings, ref: string): Engine {
     targets,
     usesPrompt: targets.some(({ provider }) => isLlmProvider(provider)),
     // Taking turns, every member has to be a model; backing each other up, the first one.
-    readsPage: pool?.strategy === 'roundRobin' ? targets.every(({ provider }) => isLlmProvider(provider)) : isLlmProvider(targets[0]!.provider),
+    readsPage: pool?.strategy === 'roundRobin' ? targets.every(({ provider }) => canReadContext(provider)) : canReadContext(targets[0]!.provider),
     maxChars: Math.min(...targets.map(({ provider }) => provider.maxChars)),
     maxItems: Math.min(...targets.map(({ provider }) => provider.maxItems)),
   };
@@ -140,7 +141,7 @@ export function imageTranslationOn(settings: Settings): boolean {
 export function promptEngineChoices(settings: Settings): { ref: string; label: string }[] {
   return engineChoices(settings).filter(({ ref }) => {
     try {
-      return resolveEngine(settings, ref).usesPrompt;
+      return resolveEngine(settings, ref).targets.some(({ provider }) => canReadContext(provider));
     } catch {
       return false;
     }

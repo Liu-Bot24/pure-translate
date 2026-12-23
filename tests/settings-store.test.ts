@@ -6,7 +6,8 @@ vi.mock('wxt/browser', () => ({
   browser: {
     storage: {
       local: {
-        get: async (key: string) => (local.has(key) ? { [key]: structuredClone(local.get(key)) } : {}),
+        get: async (keys: string | string[]) => Object.fromEntries((Array.isArray(keys) ? keys : [keys])
+          .filter(key => local.has(key)).map(key => [key, structuredClone(local.get(key))])),
         set: async (items: Record<string, unknown>) => {
           for (const [key, value] of Object.entries(items)) local.set(key, structuredClone(value));
         },
@@ -128,9 +129,43 @@ describe('updating from an earlier version', () => {
     expect(stored().targetLang).toBe('ja');
   });
 
-  it('a new install starts with the free pool, and Alt + ` for typed text', () => {
+  it('an upgrade from 1.1.5 does not change the recipient, even with no settings saved', async () => {
+    await keepEarlierDefaults('1.1.5');
+    expect((await store.fullSettings()).pageEngine).toBe(FREE_POOL_ENGINE);
+    expect(await store.takeBackup(false)).toMatchObject({ pageEngine: FREE_POOL_ENGINE });
+    expect(local.has(KEY)).toBe(false);
+    await store.saveFromAnywhere({ pageEngine: 'provider:microsoft', selectionEngine: GOOGLE_ENGINE }, true);
+    await keepEarlierDefaults('1.1.5');
+    expect(stored()).toMatchObject({ pageEngine: 'provider:microsoft', selectionEngine: GOOGLE_ENGINE });
+  });
+
+  it('applies Index 2B on a confirmed installation or reset but never to an existing choice', async () => {
     expect(normalizeSettings({}).pageEngine).toBe(FREE_POOL_ENGINE);
-    expect(normalizeSettings({}).inputShortcut).toBe(DEFAULT_INPUT_SHORTCUT);
+    await store.initializeInstall();
+    expect(local.has(KEY)).toBe(false);
+    expect((await store.fullSettings()).pageEngine).toBe(settings.BILIBILI_ENGINE);
+    expect((await store.takeBackup(false)).pageEngine).toBe(settings.BILIBILI_ENGINE);
+    expect(await store.takeBackup(false)).not.toHaveProperty('targetLang');
+    expect((await store.fullSettings()).inputShortcut).toBe(DEFAULT_INPUT_SHORTCUT);
+    await store.saveFromAnywhere({ pageEngine: 'provider:microsoft' }, true);
+    await store.initializeInstall();
+    expect(stored().pageEngine).toBe('provider:microsoft');
+    await store.replaceAll({});
+    expect(stored().pageEngine).toBe(settings.BILIBILI_ENGINE);
+  });
+
+  it('a late install notification never replaces a concurrent settings write', async () => {
+    const { browser } = await import('wxt/browser');
+    const chosen = { version: 3, pageEngine: 'provider:microsoft', displayMode: 'translationOnly' };
+    const set = vi.spyOn(browser.storage.local, 'set').mockImplementationOnce(async (items) => {
+      local.set(KEY, chosen);
+      for (const [key, value] of Object.entries(items)) local.set(key, structuredClone(value));
+    });
+    try {
+      await store.initializeInstall();
+      expect(stored()).toEqual(chosen);
+      expect(await store.fullSettings()).toMatchObject(chosen);
+    } finally { set.mockRestore(); }
   });
 });
 

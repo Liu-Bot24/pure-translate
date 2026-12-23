@@ -4,7 +4,7 @@ import { count, dataUrl, ProviderError, requestJson, trimUrl, withoutThinking, t
 import { t } from '../i18n';
 import { requestChat, streamError, type ChatReply } from './chat-request';
 
-interface OpenAiUsage {
+export interface OpenAiUsage {
   prompt_tokens?: unknown;
   completion_tokens?: unknown;
   prompt_tokens_details?: { cached_tokens?: unknown };

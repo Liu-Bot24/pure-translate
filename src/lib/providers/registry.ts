@@ -1,5 +1,6 @@
 import { providerName, type ProviderConfig } from '../settings';
 import { chatAnthropic, imageAnthropic, listAnthropicModels } from './anthropic';
+import { chatBilibili, imageBilibili } from './bilibili';
 import { translateDeepl, translateDeeplx } from './deepl';
 import { translateGoogle } from './google';
 import { translateWithChat, type ChatFunction } from './llm';
@@ -16,6 +17,9 @@ function chatFunction(provider: ProviderConfig): ChatFunction | null {
 
 export async function translateBatch(call: ProviderCall, request: TranslateRequest): Promise<string[]> {
   switch (call.provider.kind) {
+    case 'bilibili':
+      // The public translator gets only the requested strings and style.
+      return translateWithChat(chatBilibili, call, { ...request, prompt: { instructions: request.prompt.instructions } });
     case 'google':
       return translateGoogle(call, request);
     case 'microsoft':
@@ -39,6 +43,8 @@ export async function chat(call: ProviderCall, system: string, user: string): Pr
 /** The text in an image, translated; empty when the image holds none. */
 export async function translateImage(call: ProviderCall, request: ImageRequest): Promise<string> {
   switch (call.provider.kind) {
+    case 'bilibili':
+      return imageBilibili(call, request);
     case 'openai':
       return imageOpenAi(call, request);
     case 'anthropic':

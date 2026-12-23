@@ -9,6 +9,8 @@ export interface ChatReply {
 
 export interface ChatRequest {
   url: string;
+  /** A stable service key when the request URL is single-use. */
+  streamKey?: string;
   label: string;
   timeoutSec: number;
   gate?: Gate;
@@ -36,7 +38,7 @@ const MAYBE_UNSTREAMABLE = new Set([400, 404, 405, 406, 415, 422, 501]);
  * the answer in one piece, and only that way from then on.
  */
 export async function requestChat(request: ChatRequest): Promise<ChatReply> {
-  const key = request.url;
+  const key = request.streamKey ?? request.url;
   const send = async (): Promise<ChatReply> => {
     if (unstreamable.has(key)) return parse(request, await fetchText(request, false));
     let streamed: ChatReply | null = null;

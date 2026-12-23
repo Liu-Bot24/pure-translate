@@ -4,7 +4,7 @@ import { languageForLocale } from './languages';
 import type { ProviderSecret } from './secrets';
 import { DEFAULT_INPUT_SHORTCUT, isShortcut } from './shortcut';
 
-export type ProviderKind = 'google' | 'microsoft' | 'deepl' | 'deeplx' | 'openai' | 'anthropic';
+export type ProviderKind = 'google' | 'microsoft' | 'bilibili' | 'deepl' | 'deeplx' | 'openai' | 'anthropic';
 export type KeyStrategy = 'failover' | 'roundRobin';
 export type PoolStrategy = 'failover' | 'roundRobin';
 export type Reasoning = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
@@ -200,6 +200,11 @@ export interface Settings {
 export const SETTINGS_VERSION = 3;
 export const GOOGLE_ENGINE = 'provider:google';
 export const MICROSOFT_ENGINE = 'provider:microsoft';
+export const BILIBILI_ID = 'builtin-index-translate';
+export const BILIBILI_BASE = 'https://index-translate.bilibili.com/v1';
+export const BILIBILI_MODELS = ['Index-Translate-2B', 'Index-Translate-9B', 'Index-Translate-35B-A3B'] as const;
+export const BILIBILI_ENGINE = `model:${BILIBILI_ID}/${BILIBILI_MODELS[0]}`;
+export const BILIBILI_IMAGE_ENGINE = `model:${BILIBILI_ID}/Index-Translate-9B`;
 
 export function newId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -244,9 +249,16 @@ const BASE_PROVIDER: Omit<ProviderConfig, 'id' | 'name' | 'kind'> = {
   charPrice: null,
 };
 
+const INDEX_TRANSLATE: ProviderConfig = {
+  ...BASE_PROVIDER, id: BILIBILI_ID, name: '哔哩哔哩', kind: 'bilibili', baseUrl: BILIBILI_BASE,
+  models: BILIBILI_MODELS.map(id => createModel(id, { label: id.replace('Index-Translate-', 'Index ') })),
+  defaultModel: BILIBILI_MODELS[0], concurrency: 2, maxChars: 1800, maxItems: 8,
+};
+
 const FREE_PROVIDERS: ProviderConfig[] = [
   { ...BASE_PROVIDER, id: 'google', name: 'Google 翻译', kind: 'google', timeoutSec: 30, concurrency: 6, maxChars: 4500, maxItems: 64 },
   { ...BASE_PROVIDER, id: 'microsoft', name: '微软翻译', kind: 'microsoft', timeoutSec: 30, concurrency: 6, maxChars: 9000, maxItems: 100 },
+  INDEX_TRANSLATE,
 ];
 
 /**
@@ -257,7 +269,12 @@ export const FREE_POOL: PoolConfig = { id: 'free', name: '免费翻译', strateg
 export const FREE_POOL_ENGINE = `pool:${FREE_POOL.id}`;
 
 export function isBuiltInProvider(provider: ProviderConfig): boolean {
-  return provider.kind === 'google' || provider.kind === 'microsoft';
+  return provider.kind === 'google' || provider.kind === 'microsoft' || provider.kind === 'bilibili';
+}
+
+/** Index is a text translation endpoint, not a general-purpose chat service. */
+export function canReadContext(provider: ProviderConfig): boolean {
+  return provider.kind === 'openai' || provider.kind === 'anthropic';
 }
 
 /**
@@ -287,7 +304,7 @@ export function poolName(pool: Pick<PoolConfig, 'id' | 'name'>): string {
 }
 
 export function isLlmProvider(provider: ProviderConfig): boolean {
-  return provider.kind === 'openai' || provider.kind === 'anthropic';
+  return provider.kind === 'bilibili' || canReadContext(provider);
 }
 
 export function createProvider(fields: Pick<ProviderConfig, 'name' | 'kind' | 'baseUrl'>): ProviderConfig {
@@ -308,10 +325,10 @@ export const DEFAULT_SETTINGS: Settings = {
   targetLang: languageForLocale(browserLocale()),
   providers: FREE_PROVIDERS,
   pools: [FREE_POOL],
-  pageEngine: FREE_POOL_ENGINE,
+  pageEngine: BILIBILI_ENGINE,
   selectionEngine: '',
   inputEngine: '',
-  imageEngine: '',
+  imageEngine: BILIBILI_IMAGE_ENGINE,
   promptId: 'standard',
   prompts: [],
   extraPrompt: '',
@@ -394,6 +411,7 @@ export const RANGE_LABELS: Record<TranslateRange, Text> = {
 };
 
 const STORAGE_KEY = 'settings';
+export const INSTALL_ENGINE_KEY = 'initialPageEngine';
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -419,6 +437,28 @@ function normalizeModel(raw: unknown): ModelConfig | null {
 function normalizeProvider(raw: unknown): ProviderConfig | null {
   const value = record(raw);
   if (typeof value.id !== 'string' || typeof value.kind !== 'string') return null;
+  if (value.kind === 'bilibili') {
+    if (value.id !== BILIBILI_ID) return null;
+    // Keep the user's choices, but never import endpoints, headers or arbitrary
+    // request parameters into the built-in connection.
+    const saved = Array.isArray(value.models) ? value.models.map(record) : [];
+    const models = INDEX_TRANSLATE.models.map(model => {
+      const entry = saved.find(item => item.id === model.id);
+      return { ...model, enabled: entry?.enabled !== false };
+    });
+    const preferred = models.find(model => model.id === value.defaultModel);
+    const limit = (field: 'concurrency' | 'rpm' | 'maxItems' | 'maxChars' | 'timeoutSec') => {
+      const n = value[field];
+      return typeof n === 'number' && Number.isSafeInteger(n) && n >= (field === 'rpm' ? 0 : 1) ? n : INDEX_TRANSLATE[field];
+    };
+    return {
+      ...INDEX_TRANSLATE, enabled: value.enabled !== false,
+      models, defaultModel: preferred?.id ?? INDEX_TRANSLATE.defaultModel,
+      name: typeof value.name === 'string' && value.name.trim() ? value.name : INDEX_TRANSLATE.name,
+      concurrency: limit('concurrency'), rpm: limit('rpm'), maxItems: limit('maxItems'),
+      maxChars: limit('maxChars'), timeoutSec: limit('timeoutSec'),
+    };
+  }
   const models = (Array.isArray(value.models) ? value.models : []).map(normalizeModel).filter((m) => m !== null);
   const apiKeys = (Array.isArray(value.apiKeys) ? value.apiKeys : []).filter((key): key is string => typeof key === 'string');
   const currency = value.currency === 'CNY' ? 'CNY' : 'USD';
@@ -493,9 +533,12 @@ export function normalizeSettings(raw: unknown): Settings {
   value = current;
 
   const stored = (Array.isArray(value.providers) ? value.providers : []).map(normalizeProvider).filter((p) => p !== null);
-  // The two free translators always exist and stay at the top of the list.
+  // A hand-edited legacy backup may already have a custom provider under the
+  // new ID. Keep its destination instead of reinterpreting its saved references.
+  const collision = stored.some(p => p.id === BILIBILI_ID && p.kind !== 'bilibili');
   const providers = [
-    ...FREE_PROVIDERS.map((free) => stored.find((p) => p.id === free.id) ?? free),
+    ...FREE_PROVIDERS.filter(free => !collision || free.kind !== 'bilibili')
+      .map((free) => stored.find((p) => p.id === free.id) ?? free),
     ...stored.filter((p) => !isBuiltInProvider(p)),
   ];
   const strings = (list: unknown): string[] => Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : [];
@@ -514,6 +557,9 @@ export function normalizeSettings(raw: unknown): Settings {
     ...value,
     version: SETTINGS_VERSION,
     providers,
+    // Empty storage can be an upgraded installation that never saved settings.
+    // Only an actual install event or a deliberate reset selects the new default.
+    pageEngine: typeof value.pageEngine === 'string' ? value.pageEngine : FREE_POOL_ENGINE,
     pools, prompts,
     alwaysSites: strings(value.alwaysSites), neverSites: strings(value.neverSites),
     floatingHiddenSites: strings(value.floatingHiddenSites),
@@ -525,7 +571,7 @@ export function normalizeSettings(raw: unknown): Settings {
     paragraphHoldMs: holdMs(value.paragraphHoldMs, PARAGRAPH_HOLD_RANGE, DEFAULT_SETTINGS.paragraphHoldMs),
     smartContext: { ...DEFAULT_SETTINGS.smartContext, ...record(value.smartContext) },
     contextMenu: { ...DEFAULT_SETTINGS.contextMenu, ...record(value.contextMenu) },
-    imageEngine: typeof value.imageEngine === 'string' ? value.imageEngine : '',
+    imageEngine: typeof value.imageEngine === 'string' ? value.imageEngine : collision ? '' : DEFAULT_SETTINGS.imageEngine,
     uiLanguage: value.uiLanguage === 'zh' || value.uiLanguage === 'en' ? value.uiLanguage : 'auto',
     inputShortcut: isShortcut(value.inputShortcut) ? value.inputShortcut : DEFAULT_INPUT_SHORTCUT,
   } as Settings;
@@ -557,6 +603,7 @@ export function withSecrets(settings: Settings, secrets: Map<string, ProviderSec
   return {
     ...settings,
     providers: settings.providers.map((provider) => {
+      if (provider.kind === 'bilibili') return provider;
       const secret = secrets.get(provider.id);
       return secret ? { ...provider, apiKeys: secret.apiKeys, headers: secret.headers } : provider;
     }),
@@ -574,16 +621,20 @@ export function noteSettingsChange(): void {
   changesHeard++;
 }
 
-/** What is in storage, unfilled: what it does not name follows the defaults. */
+/** Read both fields in one snapshot. An explicit settings record always wins,
+ * even if an installation notification arrived later than the user's choice. */
 export async function readStoredRecord(): Promise<Record<string, unknown>> {
-  return record((await browser.storage.local.get(STORAGE_KEY))[STORAGE_KEY]);
+  const stored = await browser.storage.local.get([STORAGE_KEY, INSTALL_ENGINE_KEY]);
+  if (stored[STORAGE_KEY] === undefined && stored[INSTALL_ENGINE_KEY] === BILIBILI_ENGINE) {
+    return { version: SETTINGS_VERSION, pageEngine: BILIBILI_ENGINE };
+  }
+  return record(stored[STORAGE_KEY]);
 }
 
 /** The stored settings as they are, keys left from before they moved out included. */
 export async function readStoredSettings(): Promise<Settings> {
   const changesBefore = changesHeard;
-  const stored = await browser.storage.local.get(STORAGE_KEY);
-  const settings = normalizeSettings(stored[STORAGE_KEY]);
+  const settings = normalizeSettings(await readStoredRecord());
   // A change heard while this was being read is the newer word on the language.
   if (changesBefore === changesHeard) setUiLanguage(settings.uiLanguage);
   return settings;
@@ -669,15 +720,24 @@ export function earlierDefaults(previousVersion: string, stored: Record<string, 
 
 /** Calls back with the settings, without credentials, whenever they change. */
 export function onSettingsChanged(callback: (settings: Settings) => void): () => void {
+  let revision = 0;
   const listener = (changes: Record<string, { newValue?: unknown }>, area: string) => {
-    if (area !== 'local' || !(STORAGE_KEY in changes)) return;
-    const settings = normalizeSettings(changes[STORAGE_KEY]!.newValue);
+    if (area !== 'local' || !(STORAGE_KEY in changes || INSTALL_ENGINE_KEY in changes)) return;
     noteSettingsChange();
+    const current = ++revision;
+    if (changes[STORAGE_KEY]?.newValue === undefined) {
+      void loadSettings().then(settings => { if (current === revision) callback(settings); });
+      return;
+    }
+    const settings = normalizeSettings(changes[STORAGE_KEY].newValue);
     setUiLanguage(settings.uiLanguage);
     callback(stripSecrets(settings));
   };
   browser.storage.onChanged.addListener(listener);
-  return () => browser.storage.onChanged.removeListener(listener);
+  return () => {
+    revision++;
+    browser.storage.onChanged.removeListener(listener);
+  };
 }
 
 export const SETTINGS_STORAGE_KEY = STORAGE_KEY;

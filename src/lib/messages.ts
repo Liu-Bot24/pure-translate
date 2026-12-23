@@ -69,7 +69,14 @@ export type BackgroundRequest =
  * known comes with a cachedOnly request: false where a provider would have to be called.
  * errors comes with a partial one where some texts failed: their error, empty for the others.
  */
-export type TranslateResponse = { ok: true; translations: string[]; known?: boolean[]; errors?: string[] } | { ok: false; error: string; frameBlocked?: boolean };
+export type TranslateResponse = {
+  ok: true;
+  translations: string[];
+  known?: boolean[];
+  errors?: string[];
+  /** These translations are for this display only, not for the page cache. */
+  temporary?: boolean[];
+} | { ok: false; error: string; frameBlocked?: boolean };
 export type ImageResponse = { ok: true; text: string } | { ok: false; error: string };
 export type TestResponse = ({ ok: true } & EngineTestResult) | { ok: false; error: string };
 export type ModelsResponse = { ok: true; models: string[] } | { ok: false; error: string };

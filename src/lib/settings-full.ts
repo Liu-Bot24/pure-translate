@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { noteSettingsChange, SECRETS_STAMP_KEY, SETTINGS_STORAGE_KEY, type Settings } from './settings';
+import { INSTALL_ENGINE_KEY, noteSettingsChange, SECRETS_STAMP_KEY, SETTINGS_STORAGE_KEY, type Settings } from './settings';
 
 /**
  * The settings with credentials, for the extension's own pages. Kept out of settings.ts, which
@@ -14,7 +14,7 @@ export async function loadFullSettings(): Promise<Settings> {
 /** Calls back with the settings and credentials whenever either changes. */
 export function onFullSettingsChanged(callback: (settings: Settings) => void): () => void {
   const listener = (changes: Record<string, unknown>, area: string) => {
-    if (area !== 'local' || !(SETTINGS_STORAGE_KEY in changes || SECRETS_STAMP_KEY in changes)) return;
+    if (area !== 'local' || !(SETTINGS_STORAGE_KEY in changes || SECRETS_STAMP_KEY in changes || INSTALL_ENGINE_KEY in changes)) return;
     noteSettingsChange();
     void loadFullSettings().then(callback);
   };

@@ -1,7 +1,9 @@
 import type { Language } from '../languages';
+import { hasMarkup } from '../markup';
 import { buildSystemPrompt } from '../prompts';
 import { parseJsonObject } from '../settings';
-import { ProviderError, translateParts, type ProviderCall, type TranslateRequest } from './types';
+import { ReplyFormatError, translateParts, type ProviderCall, type TranslateRequest } from './types';
+import { confirmedTranslation, punctuatedStrings } from './array-punctuation';
 import { t } from '../i18n';
 
 export type ChatFunction = (call: ProviderCall, system: string, user: string) => Promise<string>;
@@ -51,22 +53,47 @@ export function parseLlmReply(reply: string, expected: number): string[] | null 
 }
 
 const FORMAT_REMINDER = '\n\nAn earlier reply was not a JSON array. Reply with ONLY a JSON array of strings and nothing else.';
+const QUOTE_HINT = ' The output must start with [" and end with "]. Keep quotes in the sentence inside that string.';
 
-async function requestItems(chat: ChatFunction, call: ProviderCall, request: TranslateRequest, reminder = '', reminded = false): Promise<string[]> {
+// With quotations in both the source and its background, a model may copy the
+// background or use the sentence's quotation marks as delimiters. An unconditional
+// hint can spoil working retries, so require that signal in the failed reply too.
+function formatReminder({ texts, prompt }: TranslateRequest, reply: string): string {
+  const source = texts[0]!;
+  const quoted = (text: string) => text.includes('“') && text.includes('”');
+  const confused = quoted(reply) && quoted(source) && !hasMarkup(source)
+    && (quoted(prompt.summary ?? '') || prompt.before?.some(quoted));
+  return confused ? FORMAT_REMINDER + QUOTE_HINT : FORMAT_REMINDER;
+}
+
+async function requestItems(chat: ChatFunction, call: ProviderCall, request: TranslateRequest, reminder = '', batch?: string[]): Promise<string[]> {
   const { texts, target, prompt } = request;
-  const reply = await chat(call, buildSystemPrompt(prompt, target, texts) + reminder, JSON.stringify(texts));
+  const system = buildSystemPrompt(prompt, target, texts) + reminder;
+  const user = JSON.stringify(texts);
+  const reply = await chat(call, system, user);
   const result = parseLlmReply(reply, texts.length);
   if (result) return result;
   call.report?.({ failed: 1 });
   if (texts.length === 1) {
     // One more chance to answer in the agreed format; prose is never shown or cached as a translation.
-    if (!reminded) return requestItems(chat, call, request, reminder + FORMAT_REMINDER, true);
-    throw new ProviderError(t('{name} 返回的译文格式不对', { name: call.provider.name }), false);
+    const retry = await chat(call, system + formatReminder(request, reply), user);
+    const second = parseLlmReply(retry, 1);
+    if (second) return second;
+    call.report?.({ failed: 1 });
+    if (request.onCandidate) {
+      const value = confirmedTranslation(request, reply, retry, batch?.[0]);
+      if (value !== undefined) request.onCandidate(texts[0]!, value);
+    }
+    throw new ReplyFormatError(t('{name} 返回的译文格式不对', { name: call.provider.name }), false);
   }
-  // Item count drifted: bisect so one confusing item does not cost a request per item.
+  // Always bisect as before. An unambiguous slot can only corroborate a
+  // later failed retry, never stand in for a successful split translation.
   const middle = Math.ceil(texts.length / 2);
-  return translateParts([texts.slice(0, middle), texts.slice(middle)],
-    (part) => requestItems(chat, call, { ...request, texts: part }, reminder), request.onPartial);
+  const slots = request.onCandidate ? punctuatedStrings(reply, texts) ?? batch : undefined;
+  return translateParts([texts.slice(0, middle), texts.slice(middle)], (part, index) => {
+    const half = index === 0 ? slots?.slice(0, middle) : slots?.slice(middle);
+    return requestItems(chat, call, { ...request, texts: part }, reminder, half);
+  }, request.onPartial);
 }
 
 const TAG_REMINDER = '\n\nAn earlier attempt dropped some <g> tags from these items. Every <g> tag must be in the translation.';
@@ -82,7 +109,9 @@ export async function translateWithChat(chat: ChatFunction, call: ProviderCall, 
   const lost = texts.flatMap((text, index) => (keepsGroups(text, result[index]!) ? [] : [index]));
   if (lost.length === 0) return result;
   try {
-    const second = await requestItems(chat, call, { ...request, texts: lost.map((index) => texts[index]!), onPartial: undefined }, TAG_REMINDER);
+    const second = await requestItems(chat, call, {
+      ...request, texts: lost.map((index) => texts[index]!), onPartial: undefined, onCandidate: undefined,
+    }, TAG_REMINDER);
     lost.forEach((index, position) => {
       if (keepsGroups(texts[index]!, second[position]!)) result[index] = second[position]!;
     });

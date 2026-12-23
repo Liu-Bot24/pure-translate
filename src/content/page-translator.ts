@@ -4,13 +4,13 @@ import { ACTION_SELECTOR, closestAcross, documentOptedOut, editorSource, focusCo
 import { selectionFor, textNodesIn } from './selection-range';
 import { pageAddress } from '@/lib/context-service';
 import { getLanguage } from '@/lib/languages';
-import { changedFigures, changedSymbol } from './text-projection';
+import { changedSymbol } from './text-projection';
 import { hasMarkup, stripMarkup } from '@/lib/markup';
 import { IDLE_PAGE_STATE, type PageState, type ReadingEntry, type TranslateResponse } from '@/lib/messages';
 import { resolveEngine } from '@/lib/router';
 import type { EffectiveSettings } from '@/lib/rules';
 import { canonicalJson } from '@/lib/settings';
-import { hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
+import { changedFigures, hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
 import { createChangeTracker, topmost } from './change-tracker';
 import { TRANSLATION_TAG, type Host, type Passage, type SourceText } from './model';
 import { readPageText } from './page-text';
@@ -1829,7 +1829,9 @@ export class PageTranslator {
       const failed = new Map(texts.flatMap((text, i) => (errors?.[i] ? [[text, errors[i]!] as const] : [])));
       const byText = new Map(texts.map((text, i) => [text, translations[i] ?? '']));
       // An answer asked for on the page left behind is shown there but not remembered here.
-      if (epoch === this.pageEpoch) for (const text of answered) this.remember(text, byText.get(text)!);
+      if (epoch === this.pageEpoch) texts.forEach((text, i) => {
+        if (answered.has(text) && !response.temporary?.[i]) this.remember(text, byText.get(text)!);
+      });
       const unanswered: Item[] = [];
       for (const item of batch) {
         const error = failed.get(item.passage.payload);

@@ -4,6 +4,7 @@ import { digest } from './prompts';
 import type { EffectiveSettings } from './rules';
 import { CancelledError } from './providers/types';
 import { resolveEngine } from './router';
+import { canReadContext } from './settings';
 import type { Control } from './translation-service';
 import { t, type Text } from './i18n';
 
@@ -110,7 +111,8 @@ export class ContextService {
     let scope: string;
     try {
       const engine = resolveEngine(settings, ref);
-      if (!engine.usesPrompt || !resolveEngine(settings, settings.pageEngine).readsPage) return { status: 'off' };
+      if (!engine.targets.some(({ provider }) => canReadContext(provider)) ||
+          !resolveEngine(settings, settings.pageEngine).readsPage) return { status: 'off' };
       scope = engine.scope;
     } catch {
       return { status: 'off' };

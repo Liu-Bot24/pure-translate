@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const io = vi.hoisted(() => {
   const data = new Map(), listeners = new Set();
-  const get = vi.fn(async k => ({[k]:structuredClone(data.get(k))}));
+  const get = vi.fn(async keys => Object.fromEntries([keys].flat().map(k => [k,structuredClone(data.get(k))])));
   const set = vi.fn(async values => Object.entries(values).forEach(([k,v]) => data.set(k,structuredClone(v))));
   return { data, listeners, get, set };
 });
@@ -97,7 +97,7 @@ it('e09d715 a pending older settings read cannot change the already-updated inte
     let release;
     io.get.mockImplementationOnce(async k => {
       await new Promise(r=>{release=r;});
-      return {[k]:{version:3,uiLanguage:old}};
+      return {settings:{version:3,uiLanguage:old}};
     });
     const off=settings.onSettingsChanged(()=>{});
     const read=settings.loadSettings();

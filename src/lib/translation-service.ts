@@ -6,11 +6,11 @@ import { PersistentCache, type CacheStats } from './persistent-cache';
 import { stripMarkup } from './markup';
 import { digest, promptInstructions, termsIn, type PromptInput, type Term } from './prompts';
 import { chat, listModels, translateBatch, translateImage } from './providers/registry';
-import { CancelledError, ProviderError, type CallUsage, type Gate, type ProviderCall } from './providers/types';
+import { CancelledError, ProviderError, ReplyFormatError, type CallUsage, type Gate, type ProviderCall } from './providers/types';
 import { RateLimiter } from './rate-limit';
 import { engineForScene, type EffectiveSettings } from './rules';
 import { HealthTracker, isKeyFailure, keyId, resolveEngine, targetId, type EngineTarget } from './router';
-import { isLlmProvider, readsImages, type ProviderConfig, type Scene } from './settings';
+import { canReadContext, readsImages, type ProviderConfig, type Scene } from './settings';
 import { UsageLog, type UsageDelta, type UsageStage } from './usage-log';
 import { providerName } from './settings';
 
@@ -22,6 +22,8 @@ const MAX_ATTEMPTS = 3;
 
 export interface TranslateOptions {
   scene: Scene;
+  /** Only live batches of page paragraphs allow display-only format recovery. */
+  partial?: boolean;
   targetLang?: string;
   engine?: string;
   /** Reading notes prepared for this page. */
@@ -207,7 +209,7 @@ export class TranslationService {
   /** A free-form call to the first model of an engine that answers. */
   private async complete(settings: EffectiveSettings, ref: string, system: string, user: string, control: Control = {}): Promise<string> {
     const engine = resolveEngine(settings, ref);
-    const targets = engine.targets.filter(({ provider }) => isLlmProvider(provider));
+    const targets = engine.targets.filter(({ provider }) => canReadContext(provider));
     return this.onEngine(ref, targets, engine.strategy, (target) =>
       this.onTarget(target, (call) => chat(call, system, user), control),
     );
@@ -262,10 +264,11 @@ export class TranslationService {
     // that came back with an error was not answered at all.
     this.countReused(options.scene, [...new Set(texts)].filter((text) => resolved.found.has(text) && !asked.has(text)).length, control);
     // Called off, the whole request is: no part of an answer goes back to a page that left.
-    if (control.signal?.aborted && failures.size > 0) throw new CancelledError();
+    if (control.signal?.aborted && (failures.size > 0 || resolved.temporary?.size)) throw new CancelledError();
     return {
       translations: texts.map((text) => resolved.found.get(text) ?? ''),
       errors: texts.map((text) => failures.get(text) ?? null),
+      temporary: resolved.temporary?.size ? texts.map(text => resolved.temporary!.has(text)) : undefined,
     };
   }
 
@@ -338,19 +341,30 @@ export class TranslationService {
           answers.get(text)!.resolve(value);
           if (value.trim()) fresh.push([key, value]);
         };
+        const candidates = resolved.temporary && new Map<string, string>();
         try {
           await this.onEngine(ref, engine.targets, engine.strategy, (engineTarget) =>
             this.onTarget(engineTarget, async (call) => {
               const missing = batchTexts.filter((text) => !found.has(text));
-              const values = await translateBatch(call, { texts: missing, target, prompt, onPartial: keepAnswer });
+              candidates?.clear();
+              const values = await translateBatch(call, {
+                texts: missing, target, prompt, onPartial: keepAnswer,
+                onCandidate: candidates && ((text, value) => candidates.set(text, value)),
+              });
               missing.forEach((text, i) => keepAnswer(text, values[i]!));
             }, control),
           );
         } catch (error) {
           for (const text of batchTexts) {
             if (found.has(text)) continue;
+            // Preserve the failure for anyone sharing this request. Only this
+            // page may display a candidate from the final target. Never cache it.
             answers.get(text)!.reject(error);
-            failures.set(text, error as Error);
+            const value = candidates?.get(text);
+            if (value !== undefined && error instanceof ReplyFormatError && !control.signal?.aborted) {
+              found.set(text, value);
+              resolved.temporary!.add(text);
+            } else failures.set(text, error as Error);
           }
         }
         if (keep && cache === this.cache) void this.store.putMany(fresh);
@@ -405,7 +419,8 @@ export class TranslationService {
     const missing = unseen.filter((text) => !found.has(text));
     // A site may ask for nothing of it to be written to disk; the cache is still read.
     const keep = !settings.noCache;
-    return { target, ref, engine, base, termsOf, keyOf, found, missing, keep, cache, inflight };
+    const temporary = engine.usesPrompt && options.scene === 'page' && options.partial ? new Set<string>() : undefined;
+    return { target, ref, engine, base, termsOf, keyOf, found, missing, keep, cache, inflight, temporary };
   }
 
   /** Texts answered without a request of their own: for the page's count and the usage log. */

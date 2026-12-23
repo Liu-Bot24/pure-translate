@@ -20,7 +20,7 @@ import { t, type Text } from '@/lib/i18n';
 import { resolveSettings, scopedPatch } from '@/lib/rules';
 import { canonicalJson, loadSettings, onSettingsChanged, saveSettings, setSettingsWriter, stripSecrets, type Settings } from '@/lib/settings';
 import { imageTranslationOn } from '@/lib/router';
-import { fullSettings, keepEarlierDefaults, moveSecretsOut, replaceAll, saveFromAnywhere, takeBackup } from '@/lib/settings-store';
+import { fullSettings, initializeInstall, keepEarlierDefaults, moveSecretsOut, replaceAll, saveFromAnywhere, takeBackup } from '@/lib/settings-store';
 import { TranslationService } from '@/lib/translation-service';
 
 const MENU_TOGGLE = 'pure-translate-toggle';
@@ -45,6 +45,7 @@ export default defineBackground(() => {
   languageRead = loadSettings().catch(() => undefined);
 
   browser.runtime.onInstalled.addListener(async ({ reason, previousVersion }) => {
+    if (reason === 'install') await initializeInstall();
     if (reason === 'update' && previousVersion) await keepEarlierDefaults(previousVersion);
     await rebuildMenus();
     await injectIntoOpenTabs();
@@ -112,15 +113,15 @@ export default defineBackground(() => {
     const trusted = sender.id === browser.runtime.id && (sender.url ?? '').startsWith(browser.runtime.getURL('/'));
     switch (message.type) {
       case 'translate': {
-        const { texts, type: _type, cachedOnly, job, partial, recheck, permit, ...options } = message;
+        const { texts, type: _type, cachedOnly, job, recheck, permit, ...options } = message;
         // Taken in at once, before anything is awaited: a call-off sent right after this request
         // must find it.
         const pending = track(sender, job, permit ?? '');
         effective()
           .then(async (settings): Promise<TranslateResponse> => {
-            if (partial) {
-              const { translations, errors } = await service.translateSome(texts, settings, options, pending.control);
-              return { ok: true, translations, errors: errors.some(Boolean) ? errors.map((error) => error?.message ?? '') : undefined };
+            if (options.partial) {
+              const { translations, errors, temporary } = await service.translateSome(texts, settings, options, pending.control);
+              return { ok: true, translations, temporary, errors: errors.some(Boolean) ? errors.map((error) => error?.message ?? '') : undefined };
             }
             if (!cachedOnly) return { ok: true, translations: await service.translate(texts, settings, options, pending.control) };
             const known = await service.lookup(texts, settings, options);

@@ -149,26 +149,29 @@ function ModelRow(props: { provider: ProviderConfig; model: ModelConfig; onChang
   const { provider, model } = props;
   const [open, setOpen] = useState(false);
   const isDefault = provider.defaultModel === model.id;
+  const builtIn = isBuiltInProvider(provider);
   const test = useEngineTest(modelRef(provider.id, model.id));
   const bodyValid = parseJsonObject(model.body) !== null;
   return (
     <div class="model-row" data-model={model.id}>
       <div class="model-main">
         <Switch label={t('启用 {name}', { name: model.id })} checked={model.enabled} onChange={(enabled) => props.onChange({ enabled })} />
-        <span class="mono truncate grow" title={model.id}>{model.label || model.id}</span>
+        <span class="mono truncate grow" title={model.id}>{builtIn ? model.id : model.label || model.id}</span>
         {model.custom && <span class="badge">{t('手动')}</span>}
         {isDefault ? (
           <span class="badge accent">{t('默认')}</span>
         ) : (
-          <button type="button" class="btn ghost sm" onClick={props.onDefault}>{t('设为默认')}</button>
+          <button type="button" class="btn ghost sm" disabled={builtIn && !model.enabled} onClick={props.onDefault}>{t('设为默认')}</button>
         )}
         {test.button}
-        <button type="button" class="btn ghost icon sm" aria-label={t('模型参数')} aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Icon name={open ? 'up' : 'down'} />
-        </button>
-        <button type="button" class="btn ghost icon sm" aria-label={t('删除 {name}', { name: model.id })} onClick={props.onDelete}>
-          <Icon name="trash" />
-        </button>
+        {!builtIn && <>
+          <button type="button" class="btn ghost icon sm" aria-label={t('模型参数')} aria-expanded={open} onClick={() => setOpen(!open)}>
+            <Icon name={open ? 'up' : 'down'} />
+          </button>
+          <button type="button" class="btn ghost icon sm" aria-label={t('删除 {name}', { name: model.id })} onClick={props.onDelete}>
+            <Icon name="trash" />
+          </button>
+        </>}
       </div>
       {test.result && <div class="model-result">{test.result}</div>}
       {open && (
@@ -276,6 +279,7 @@ function ApiKeys({ provider, onChange }: { provider: ProviderConfig; onChange: (
 }
 
 function ModelsCard({ provider, onChange }: { provider: ProviderConfig; onChange: (patch: Partial<ProviderConfig>) => void }) {
+  const builtIn = isBuiltInProvider(provider);
   const [available, setAvailable] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [custom, setCustom] = useState('');
@@ -310,15 +314,15 @@ function ModelsCard({ provider, onChange }: { provider: ProviderConfig; onChange
   return (
     <Card
       title={t('模型（{n}）', { n: provider.models.length })}
-      desc={t('停用的模型不会再被调用：模型池会跳过它，单独选它的地方需要另选。')}
+      desc={builtIn ? t('图片翻译的模型在「常用设置」中单独选择。') : t('停用的模型不会再被调用：模型池会跳过它，单独选它的地方需要另选。')}
       flush
-      actions={
+      actions={!builtIn &&
         <button type="button" id="fetchModels" class="btn sm" disabled={loading} onClick={() => void fetchModels()}>
           {loading ? t('获取中…') : t('获取可用模型')}
         </button>
       }
     >
-      <div class="row" style={{ padding: '0 24px 10px' }}>
+      {!builtIn && <div class="row" style={{ padding: '0 24px 10px' }}>
         <div class="grow">
           <input
             id="customModel"
@@ -331,7 +335,7 @@ function ModelsCard({ provider, onChange }: { provider: ProviderConfig; onChange
           />
         </div>
         <button type="button" id="addCustomModel" class="btn" disabled={!custom.trim()} onClick={addCustom}>{t('添加')}</button>
-      </div>
+      </div>}
       {provider.models.length === 0 && <div class="empty">{t('还没有模型。点“获取可用模型”，或手动添加一个。')}</div>}
       {provider.models.map((model) => (
         <ModelRow
@@ -421,7 +425,7 @@ function ProviderEditor({ provider, onChange, onDelete }: { provider: ProviderCo
         <details class="adv" style={{ borderTop: 0 }}>
           <summary>{t('高级选项')}</summary>
           <div class="grid-2">
-            {llm && (
+            {llm && !builtIn && (
               <>
                 <label>
                   <span class="mini-label">Temperature</span>
@@ -462,7 +466,7 @@ function ProviderEditor({ provider, onChange, onDelete }: { provider: ProviderCo
                 <TextArea mono rows={2} value={provider.headers} placeholder={t('每行一个请求头')} onCommit={(headers) => onChange({ headers })} />
               </label>
             )}
-            {llm && (
+            {llm && !builtIn && (
               <label class="wide">
                 <span class="mini-label">{t('附加请求参数（JSON）')}</span>
                 <TextArea mono rows={3} value={provider.body} invalid={!bodyValid} placeholder={t('JSON 对象，合并进请求体')} onCommit={(body) => onChange({ body })} />
@@ -486,7 +490,8 @@ function ProviderEditor({ provider, onChange, onDelete }: { provider: ProviderCo
 }
 
 export function ProvidersPage({ settings, update }: PageProps) {
-  const [selectedId, setSelectedId] = useState(settings.providers[2]?.id ?? settings.providers[0]!.id);
+  const [selectedId, setSelectedId] = useState(() => settings.providers.find(p => !isBuiltInProvider(p))?.id
+    ?? settings.providers.find(p => p.kind === 'bilibili')?.id ?? settings.providers[0]!.id);
   const [adding, setAdding] = useState(false);
   const selected = settings.providers.find((provider) => provider.id === selectedId) ?? settings.providers[0]!;
 
@@ -497,7 +502,13 @@ export function ProvidersPage({ settings, update }: PageProps) {
     const removed = kept ? selected.models.filter((model) => !kept.has(model.id)).map((model) => modelRef(selected.id, model.id)) : [];
     // With its last model gone the provider itself can no longer be used where it was chosen by name.
     if (removed.length > 0 && kept?.size === 0) removed.push(`provider:${selected.id}`);
-    void update({ ...(removed.length > 0 ? dropEngines(settings, (ref) => removed.includes(ref)) : {}), providers });
+    const followsDefault = selected.kind === 'bilibili' && patch.defaultModel &&
+      settings.pageEngine === modelRef(selected.id, selected.defaultModel);
+    void update({
+      ...(removed.length > 0 ? dropEngines(settings, (ref) => removed.includes(ref)) : {}),
+      ...(followsDefault ? { pageEngine: modelRef(selected.id, patch.defaultModel!) } : {}),
+      providers,
+    });
   };
 
   const add = (provider: ProviderConfig) => {

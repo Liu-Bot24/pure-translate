@@ -2,7 +2,7 @@
 
 # 纯净翻译
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.5) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.5) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.5) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.5)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.6) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.6) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.6) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.6)
 
 ![纯净翻译](assets/promotional/pure-translate-1200x510-zh.png)
 
@@ -40,7 +40,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 - **选中翻译**：选中文字按 `Alt+S`，翻译所在段落。仅显示译文时先在浮窗查看，取消选区后再原位显示。
 - **输入框翻译**：写完按 `` Alt+` ``（Mac 为 `` Option+` ``）直接换成译文，快捷键可以自定义。
 - **悬停翻译**：按住按键，指到哪段就翻译哪段。
-- **图片翻译**：右键图片，在旁边显示图中文字的译文，需要配置能识别图片的模型。
+- **图片翻译**。右键图片选择“翻译图片”，在旁边显示译文。初始使用哔哩哔哩 Index-Translate-9B，可在“常用设置 → 图片翻译”中换模型或关闭。
 - **划词浮窗和悬浮球**可单独开启。即使选择了“选中后直接翻译”，输入框和编辑区也需点击“译”才会发送所选文字。
 
 ### 阅读不打扰
@@ -54,7 +54,8 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 
 ### 自由选择模型
 
-- **免费翻译**：内置 Google 和微软翻译，无需配置，一个出错自动换另一个。
+- **开箱即用**。新安装默认使用哔哩哔哩 Index-Translate-2B，直接翻译文字，无需密钥或中转。点击扩展弹窗里的“翻译服务”，可选 9B、35B-A3B、Google 或微软。升级保留原来的选择。
+- **免费翻译模型池**。Google 和微软仍可相互备用。内置哔哩哔哩的模型开关和“设为默认”在“提供商与模型”里，图片模型独立选择。详见[隐私政策](PRIVACY.md#简体中文)。
 - **多种接口**：支持 OpenAI 兼容、Anthropic 兼容、DeepL 和 DeepLX。
 - **模型池**：多个模型故障切换或轮流分担。
 - **多个 API Key**：可以轮流使用，失效时自动换用其他 Key。

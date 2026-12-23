@@ -1,4 +1,5 @@
 import { alignedText, hasMarkup } from '../lib/markup';
+import { changedFigures } from '../lib/text-filter';
 import { closestAcross, CONTROL_SELECTOR } from './source-policy';
 import type { Passage, SourceText } from './model';
 
@@ -53,15 +54,6 @@ export class TextWrites {
       this.active.delete(edit.node);
     }
   }
-}
-
-// Only a guard for ambiguous multi-run content, not a check on the
-// correctness of ordinary translations or localized currency formatting.
-export function changedFigures(source: string, result: string): boolean {
-  if (!/\p{Nd}/u.test(source + result)) return false;
-  const signature = (s: string) =>
-    s.match(/[\p{Sc}%‰]|[+\-−]?(?:\p{Nd}+(?:[.,:]\p{Nd}+)*)/gu)?.join('|') ?? '';
-  return signature(source) !== signature(result);
 }
 
 const SYMBOL = /^(?:\p{Regional_Indicator}{2}|[\p{Extended_Pictographic}\u2190-\u21ff\u2900-\u297f]\ufe0f?)$/u;

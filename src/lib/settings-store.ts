@@ -1,6 +1,8 @@
 import { browser } from 'wxt/browser';
 import { readSecrets, writeSecrets, type ProviderSecret } from './secrets';
 import {
+  DEFAULT_SETTINGS,
+  INSTALL_ENGINE_KEY,
   earlierDefaults,
   exportSettings,
   normalizeSettings,
@@ -84,6 +86,11 @@ export function saveFromAnywhere(patch: Partial<Settings>, trusted: boolean): Pr
   return inTurn(async () => merge(trusted ? patch : rest, await readStoredRecord()));
 }
 
+/** Record a fresh installation without ever writing the user's settings key. */
+export function initializeInstall(): Promise<void> {
+  return inTurn(() => browser.storage.local.set({ [INSTALL_ENGINE_KEY]: DEFAULT_SETTINGS.pageEngine }));
+}
+
 /**
  * Run once when the extension updates. It looks at what is stored in its turn among the writes,
  * so a choice saved just before it is seen and kept.
@@ -118,8 +125,8 @@ function keepHeldSecrets(backup: Settings, held: Settings): Settings {
 /** Restores a backup, or with nothing given the defaults, which hold no credentials. */
 export function replaceAll(raw: unknown): Promise<Settings> {
   return inTurn(async () => {
-    let next = normalizeSettings(raw);
     const isReset = Object.keys(raw ?? {}).length === 0;
+    let next = normalizeSettings(isReset ? DEFAULT_SETTINGS : raw);
     if (!isReset && !next.providers.some(holdsSecrets)) {
       next = keepHeldSecrets(next, withSecrets(await readStoredSettings(), await currentSecrets()));
     }

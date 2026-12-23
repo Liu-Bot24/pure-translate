@@ -1,6 +1,6 @@
-import { DISPLAY_MODE_LABELS, isLlmProvider, RANGE_LABELS, type DisplayMode, type TranslateRange } from '@/lib/settings';
+import { canReadContext, DISPLAY_MODE_LABELS, RANGE_LABELS, type DisplayMode, type TranslateRange } from '@/lib/settings';
 import { Card, EngineSelect, Field, LanguageSelect, PageHead, Segmented } from '@/ui/components';
-import { EngineTest, type PageProps } from './shared';
+import type { PageProps } from './shared';
 import { labelOptions, options, t, type Text, type UiLanguage, uiLanguage } from '@/lib/i18n';
 
 /** Each language under its own name, for whoever cannot read the other. */
@@ -8,14 +8,14 @@ const OWN_NAMES: readonly (readonly [UiLanguage, string])[] = [['zh', '简体中
 const UI_LANGUAGES: readonly (readonly [UiLanguage, Text])[] = [['auto', '跟随浏览器']];
 
 export function GeneralPage({ settings, update }: PageProps) {
-  const hasModels = settings.providers.some(isLlmProvider);
+  const hasModels = settings.providers.some(canReadContext);
   return (
     <>
       <PageHead title={t('常用设置')} desc={t('设置修改后自动保存，大多数改动立即生效。')} />
 
       {!hasModels && (
         <div class="notice">
-          <span class="grow">{t('已内置免费翻译。想要更好的译文、翻译风格和智能上下文，可以接入大模型。')}</span>
+          <span class="grow">{t('内置哔哩哔哩支持文字和图片翻译。右键选择「翻译图片」时才发送该图片。')}</span>
           <a href="#providers">{t('添加模型')}</a>
         </div>
       )}
@@ -54,10 +54,7 @@ export function GeneralPage({ settings, update }: PageProps) {
 
       <Card title={t('各功能使用的翻译服务')} desc={t('每个功能可以单独选择，网页翻译还能在网站规则里按网站指定。')}>
         <Field label={t('网页翻译')}>
-          <div class="stack grow">
-            <EngineSelect id="pageEngine" settings={settings} value={settings.pageEngine} onChange={(pageEngine) => void update({ pageEngine })} />
-            <EngineTest engine={settings.pageEngine} />
-          </div>
+          <EngineSelect id="pageEngine" settings={settings} value={settings.pageEngine} onChange={(pageEngine) => void update({ pageEngine })} />
         </Field>
         <Field label={t('划词浮窗')} hint={t('只用于浮窗。原位翻译选中段落时沿用网页翻译。')}>
           <EngineSelect id="selectionEngine" settings={settings} value={settings.selectionEngine} emptyLabel={t('与网页翻译相同')} onChange={(selectionEngine) => void update({ selectionEngine })} />

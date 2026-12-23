@@ -3,9 +3,11 @@ import type { ProviderSecret } from '../src/lib/secrets';
 
 const local = new Map<string, unknown>();
 let records = new Map<string, ProviderSecret>();
-const get = vi.fn(async (key: string) => ({ [key]: structuredClone(local.get(key)) }));
+const snapshot = (keys: string | string[]) => Object.fromEntries((Array.isArray(keys) ? keys : [keys])
+  .map(key => [key, structuredClone(local.get(key))]));
+const get = vi.fn(async (keys: string | string[]) => snapshot(keys));
 vi.mock('wxt/browser', () => ({
-  browser: { storage: { local: { get: (key: string) => get(key), set: async (items: Record<string, unknown>) => {
+  browser: { storage: { local: { get: (keys: string | string[]) => get(keys), set: async (items: Record<string, unknown>) => {
     for (const [key, value] of Object.entries(items)) local.set(key, structuredClone(value));
   } } } },
 }));
@@ -25,12 +27,12 @@ it('pairs both halves of a settings revision even if a replacement starts during
   for (let i = 0; i < 8; i++) {
     await replaceAll(revision(i));
     let write: Promise<unknown>;
-    get.mockImplementationOnce(async (key) => {
-      const value = structuredClone(local.get(key));
+    get.mockImplementationOnce(async (keys) => {
+      const value = snapshot(keys);
       write = replaceAll(revision(i + 1));
       // Let an unqueued writer finish all its (in-memory) promises before releasing the read.
       await new Promise((resolve) => setTimeout(resolve, 0));
-      return { [key]: value };
+      return value;
     });
     const before = await fullSettings();
     await write!;

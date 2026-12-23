@@ -51,6 +51,10 @@ export const EN = {
   // Built-in names
   'Google 翻译': 'Google Translate',
   微软翻译: 'Microsoft Translator',
+  哔哩哔哩: 'Bilibili',
+  '当前服务不支持预读': 'Page reading unavailable',
+  '图片翻译的模型在「常用设置」中单独选择。': 'Choose the image translation model separately in General settings.',
+  '无法启用哔哩哔哩直连，请检查扩展权限或切换翻译服务。': 'Bilibili direct translation is unavailable. Check extension permissions or choose another service.',
   免费翻译: 'Free translation',
   'OpenAI 兼容': 'OpenAI-compatible',
   'Anthropic 兼容': 'Anthropic-compatible',
@@ -120,7 +124,6 @@ export const EN = {
   翻译风格: 'Style',
   智能上下文: 'Smart context',
   先读页面再翻译: 'Reads the page first',
-  大模型才可用: 'AI models only',
   '自动翻译^row': 'Auto-translate',
   打开此网站时: 'When this site opens',
   此页面不适用: 'Not for this page',
@@ -158,8 +161,8 @@ export const EN = {
 
   // General
   '设置修改后自动保存，大多数改动立即生效。': 'Changes save automatically, and most apply at once.',
-  '已内置免费翻译。想要更好的译文、翻译风格和智能上下文，可以接入大模型。':
-    'Free translation is built in. Connect an AI model for better translations, styles and smart context.',
+  '内置哔哩哔哩支持文字和图片翻译。右键选择「翻译图片」时才发送该图片。':
+    'Built-in Bilibili translates text and images. An image is sent only when you choose Translate image from its context menu.',
   添加模型: 'Add a model',
   '与弹窗、悬浮球和快捷键同步，切换时不会开始翻译。': 'Shared with the popup, floating button and shortcut. Never starts a translation.',
   翻译范围: 'Scope',
@@ -224,13 +227,13 @@ export const EN = {
   作用于所有网站译文的样式规则: 'Style rules for translations on every site',
 
   // Smart context
-  '翻译前先让模型读一遍页面，了解主题和关键术语，整页的用词才能前后一致。只在使用大模型时生效。':
-    'The model first reads the page for its topic and key terms, keeping wording consistent. AI models only.',
+  '翻译前先让模型了解页面主题和关键术语，帮助统一用词。内置哔哩哔哩、Google 和微软翻译不使用智能上下文。':
+    'The model reads the topic and key terms to keep translations consistent. The built-in Bilibili, Google and Microsoft services do not use smart context.',
   读取页面: 'Reading the page',
   启用智能上下文: 'Use smart context',
   '待译文字累计约 1,000 字符时才先读一次，多一次调用；读取失败不影响翻译。': 'Reads once some 1,000 characters need translating, for one extra call. Failures never block translation.',
   读取页面的模型: 'Reading model',
-  '只列出大模型和含大模型的模型池，选便宜的就够。': 'Lists AI models and pools that include one. A cheap one is enough.',
+  '只列出支持预读的模型和模型池。': 'Only models and pools that can read the page are listed.',
   读取长度: 'Reading length',
   '从正文开头读取的字符数，越长越准，也越费 Token。': 'Characters from the start of the content. Longer is more accurate and uses more tokens.',
   前文参考: 'Preceding text',
