@@ -1,6 +1,6 @@
 import { type MarkupNode, parseMarkup } from '../lib/markup';
 import { type Passage, TRANSLATION_TAG } from './model';
-import { MenuLabels, protectedLabel } from './menu-labels';
+import { MenuLabels, protectedAction, protectedLabel } from './menu-labels';
 import { headingRow, type HeadingRow } from './translation-layout';
 import { planText, TextWrites, type TextWrite } from './text-projection';
 import { InPlaceStyles, RENDER, SIZE, type Decoration } from './in-place-styles';
@@ -64,6 +64,21 @@ class State implements Output {
   shown: View | null = null;
   /** Rebound to a passage whose copied elements differ. */
   stale = false;
+  private plainLinks?: WeakSet<Element>;
+
+  /** A framework can change only the command on a link without changing
+   * the URL, the label or the identity of the original node. */
+  refreshLinks() {
+    for (const { link } of this.passage.sources) {
+      if (!link) continue;
+      const plain = protectedAction(link, true);
+      if (plain === !!this.plainLinks?.has(link)) continue;
+      if (plain) (this.plainLinks ??= new WeakSet()).add(link);
+      else this.plainLinks?.delete(link);
+      this.stale = true;
+    }
+  }
+
   constructor(
     public passage: Passage,
     readonly onRetry: () => void,
@@ -123,6 +138,9 @@ const LIVE =
 /** A copy of a page element that cannot be mistaken for it or do anything; null for an element that is left out. */
 function copy(source: Element, deep: boolean): Element | null {
   if (source.matches(LIVE)) return null;
+  // Keep the translated words in mixed prose, but never create a second,
+  // focusable confirmation link that bypasses the original click handler.
+  if (source.localName === 'a' && protectedAction(source, true)) return null;
   // Live elements inside are never cloned, not even to be thrown away: a cloned media element starts loading.
   const whole = deep && !source.querySelector(LIVE);
   const clone = source.cloneNode(whole) as Element;
@@ -188,7 +206,17 @@ function renderView(passage: Passage, view: View): Node {
   return error;
 }
 
-function place(element: HTMLElement, { host, nodes, fillsHost }: Passage): void {
+function place(element: HTMLElement, { host, nodes, fillsHost, sources }: Passage): void {
+  // A direct, plain label may itself be the target of a delegated click.
+  // Keep the passive caption inside it, just like a blockified flex label.
+  const label = nodes[0];
+  if (fillsHost && host instanceof Element && host.localName === 'button' && nodes.length === 1 &&
+      label instanceof Element && label.localName === 'span' && label.parentNode === host && !label.shadowRoot &&
+      !label.assignedSlot && !element.childElementCount && sources.length === 1 &&
+      label.firstChild === sources[0]!.node && (!label.firstChild.nextSibling || label.firstChild.nextSibling === element)) {
+    if (label.lastChild !== element) label.appendChild(element);
+    return;
+  }
   if (fillsHost) {
     if (host.lastChild !== element) host.appendChild(element);
     return;
@@ -273,6 +301,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
     setAttribute(element, 'data-pt-row', row);
     setAttribute(element, 'data-pt-intro', state.passage.introHeader ? '' : null);
     setAttribute(element, 'slot', slotOf(state.passage));
+    if (view.kind === 'translation') state.refreshLinks();
     if (state.stale || !sameView(state.shown, view)) {
       element.replaceChildren(renderView(state.passage, view));
       state.shown = view;

@@ -1,6 +1,6 @@
 import { CUSTOM_STYLE_ELEMENT_ID, STYLE_ELEMENT_ID, TRANSLATION_TAG } from './model';
 import { OVERLAY_TAG } from './overlay';
-import { SCREEN_READER_ONLY } from './source-policy';
+import { COMMAND_ATTRIBUTES, LABEL_ACTION, SCREEN_READER_ONLY } from './source-policy';
 import { introChanged } from './segmenter';
 import { scopeSignals, type SiteRule } from './site-rules';
 
@@ -39,7 +39,8 @@ const WATCHED: MutationObserverInit = {
   childList: true,
   characterData: true,
   // Only these attributes, so that other attribute churn on the page costs nothing.
-  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'aria-level', 'href', 'role', 'inert', 'translate', 'class', 'id', 'open', 'hidden'],
+  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'aria-level', 'href', 'role', 'inert', 'translate',
+    'class', 'id', 'open', 'hidden', 'aria-modal', 'popover', ...COMMAND_ATTRIBUTES],
   attributeOldValue: true,
   subtree: true,
 };
@@ -128,7 +129,15 @@ export function createChangeTracker(options: {
         if (name === 'aria-level' && !element.matches('[role="heading" i]')) continue;
         if (name === 'id' && !signals.attributes.has(name) &&
             !introChanged(element, name, record.oldValue ?? '', element.id)) continue;
-        if (name === 'class' || name === 'id' || name === 'role' || name === 'aria-level' || name === 'translate' || name === 'inert' ||
+        // Frameworks may reuse the same label and change just its command.
+        // Only a presence change affects presentation. Custom site rules
+        // must still receive value changes through the existing scope path.
+        if (name && COMMAND_ATTRIBUTES.includes(name) && !signals.attributes.has(name)) {
+          if (!element.matches(LABEL_ACTION) || element.hasAttribute(name) === (record.oldValue !== null)) continue;
+          arrived.add(element);
+          touched.add(element);
+        } else if (name === 'aria-modal' || name === 'popover' ||
+            name === 'class' || name === 'id' || name === 'role' || name === 'aria-level' || name === 'translate' || name === 'inert' ||
             name === 'open' || name === 'hidden' || (name && signals.attributes.has(name))) {
           if (name !== 'class' && record.oldValue === element.getAttribute(name)) continue;
           // A former button can now be one inline fragment of its parent's

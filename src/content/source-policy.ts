@@ -13,6 +13,11 @@ export const ACTION_SELECTOR = 'a[href],button,summary,input,select,textarea,lab
   '[role="menuitem" i],[role="switch" i],[role="radio" i],[role="checkbox" i],[role="treeitem" i]';
 export const CONTROL_SELECTOR = ACTION_SELECTOR + ',[tabindex]';
 
+/** Controls on which even a translated child can change event delegation. */
+export const LABEL_ACTION = 'button,a[href],summary,[role="button" i],[role="link" i],[role="option" i],[role="tab" i],' +
+  '[role="switch" i],[role="menuitem" i],[role="menuitemradio" i],[role="menuitemcheckbox" i],[role="treeitem" i]';
+export const COMMAND_ATTRIBUTES = ['aria-controls', 'aria-haspopup', 'popovertarget', 'data-action', 'onclick', 'form'];
+
 // Focus is often used for keyboard commands as well as article navigation.
 // A paragraph or panel stops the search, even if it also takes focus.
 const PROSE = 'main,article,p,section,blockquote,[role="main" i],[role="article" i],[role="tabpanel" i]';

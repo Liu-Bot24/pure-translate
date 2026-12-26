@@ -12,7 +12,7 @@ ${T}{display:block;margin:.3em 0 .1em;white-space:pre-line;overflow-wrap:anywher
 ${T}[data-pt-inline]{display:inline;margin:0 0 0 .5em;}
 ${T}[data-pt-intro]:not([data-pt-inline]){font-size:min(1em,1rem);line-height:1.4;letter-spacing:normal;white-space:normal;margin:.2em 0 0;}
 :is(h1,h2,[role="heading" i])>${T}[data-pt-intro]:not([data-pt-inline]){font-size:min(1em,1.5rem);line-height:1.25;}
-${CLICKABLE}>${T}[data-pt-style]:only-child:not(:has(*)){pointer-events:none;}
+${CLICKABLE} ${T}[data-pt-style]:only-child:not(:has(*)){pointer-events:none;}
 :is(h1,h2,h3,h4,h5,h6):has(>${T}[data-pt-row="flex"]:only-child){flex-wrap:wrap!important;}
 ${T}[data-pt-row="flex"]:only-child{inline-size:100%;min-inline-size:0;box-sizing:border-box;}
 ${T}[data-pt-row="letters"]{flex:0 0 100%;min-inline-size:0;box-sizing:border-box;}

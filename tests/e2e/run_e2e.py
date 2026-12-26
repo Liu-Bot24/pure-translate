@@ -1,7 +1,7 @@
 """Browser checks for what unit tests cannot see: the extension loaded into a real Chromium.
 
 Usage: python tests/e2e/run_e2e.py [extension dir] [group ...]
-Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal, social-input, header-intro, elements.
+Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal, social-input, header-intro, elements, actions.
 No group runs all of them.
 The extension dir defaults to .output/chrome-mv3 (run `pnpm build` first).
 
@@ -25,7 +25,7 @@ EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.j
 GROUPS = [a for a in ARGS if not os.path.isdir(a)] or [
     "ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage",
     "language", "turned", "hold", "controls", "aria", "layout", "inplace", "layout-guard", "rich", "ownership", "normal",
-    "social-input", "header-intro", "elements",
+    "social-input", "header-intro", "elements", "actions",
 ]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
@@ -1697,6 +1697,7 @@ def main():
     # Imported groups must share the same page registry, model log and check results.
     sys.modules.setdefault("run_e2e", sys.modules[__name__])
     from controls_review import group_controls_review
+    from action_targets import group_action_targets
     from aria_review import group_aria_review
     from layout_review import group_layout_review
     from in_place import group_in_place
@@ -1712,6 +1713,7 @@ def main():
     runners = {"ui": group_ui, "fullscreen": group_fullscreen, "frames": group_frames, "context": group_context, "cost": group_cost,
                "spa": group_spa, "hold": group_hold, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language, "turned": group_turned}
     runners["controls"] = group_controls_review
+    runners["actions"] = group_action_targets
     runners["aria"] = group_aria_review
     runners["layout"] = group_layout_review
     runners["inplace"] = group_in_place

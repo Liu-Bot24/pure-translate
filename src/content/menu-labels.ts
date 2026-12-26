@@ -5,12 +5,14 @@ import { isFullscreen, OVERLAY_TAG } from './overlay';
 import { renderedIn } from './player-boundary';
 import { selectionFor } from './selection-range';
 import type { Appearance, Output } from './presenter';
-import { focusControl } from './source-policy';
+import { COMMAND_ATTRIBUTES, focusControl, LABEL_ACTION } from './source-policy';
 
 const MENU = 'nav,header,footer,[role="navigation" i],[role="tablist" i],[role="menu" i]';
 const POPUP = 'dialog,[role="dialog" i],[role="alertdialog" i],[popover]';
-const ACTION = 'button,a[href],summary,[role="button" i],[role="option" i],[role="tab" i],[role="switch" i],' +
-  '[role="menuitem" i],[role="menuitemradio" i],[role="menuitemcheckbox" i],[role="treeitem" i]';
+const COMMAND_AREA = POPUP + ',[aria-modal="true" i],form,[role="form" i]';
+const CONTENT_AREA = 'aside,article,[role="complementary" i],[role="article" i]';
+const COMMAND = COMMAND_ATTRIBUTES.map(name => '[' + name + ']').join(',') +
+  ',a[role="button" i],a[href="#"],a[href=""]';
 const CHOICES = 'menu,[role="menu" i],[role="menubar" i],[role="tablist" i],[role="listbox" i],' +
   '[role="menuitem" i],[role="menuitemradio" i],[role="menuitemcheckbox" i]';
 
@@ -21,7 +23,20 @@ function renderedClosest(node: Node, selector: string): Element | null {
   return null;
 }
 
-/** Never add even a loading indicator inside text-driven menus. */
+/** An action's URL alone does not carry its event handler. This also catches
+ * confirmation pages rendered without a dialog or a surrounding form. */
+export function protectedAction(action: Element, inSentence = false): boolean {
+  if (action.matches(COMMAND)) return true;
+  // A link to a guide or the terms in a form is still a navigation link.
+  if (inSentence && !action.getAttribute('href')?.trim().startsWith('#')) return false;
+  // An independent article or sidebar can live inside a dialog. Its ordinary
+  // labels stay in the page unless a nearer form or popup owns the action.
+  if (renderedClosest(action, COMMAND_AREA + ',' + CONTENT_AREA)?.matches(COMMAND_AREA)) return true;
+  return (location.hostname === 'github.com' || location.hostname === 'accounts.github.com') &&
+    /^\/(?:login|sessions\/(?:sudo|two-factor))(?:\/|$)/.test(location.pathname);
+}
+
+/** Never add even a loading indicator inside text-driven menus or confirmation controls. */
 export function protectedLabel(passage: Passage): boolean {
   if (passage.separateOnly) return true;
   // A host can project even its direct Text node into a shadow button.
@@ -30,6 +45,14 @@ export function protectedLabel(passage: Passage): boolean {
   const menu = renderedClosest(el, MENU);
   if (menu && renderedClosest(menu, POPUP)) return true;
   if (renderedClosest(el, CHOICES)) return true;
+  // Leave real sentences containing an inline link on the normal prose path.
+  // Several adjacent controls may share one passage.
+  const action = renderedClosest(el, LABEL_ACTION);
+  if (action && protectedAction(action) && passage.sources.every(({ node }, i) => {
+    if (!i) return true;
+    const other = renderedClosest(node, LABEL_ACTION);
+    return other === action || !!other && protectedAction(other);
+  })) return true;
   // Ordinary actions in an article's toolbar use the original layout
   // path. A semantic menu or a menu in a dialog was handled above.
   if (!menu || renderedClosest(menu, 'main,article,[role="main" i]')) return false;
@@ -190,7 +213,7 @@ export class MenuLabels {
     for (let i = 0; i < sources.length; i++) {
       const { node, value: source } = sources[i]!;
       if (!node.parentElement) continue;
-      const row = renderedClosest(node, ACTION) ?? (output.passage.separateOnly ? focusControl(node) : null) ??
+      const row = renderedClosest(node, LABEL_ACTION) ?? (output.passage.separateOnly ? focusControl(node) : null) ??
         node.parentElement;
       if (!(row instanceof HTMLElement)) continue;
       const text = (runs ? runs[i]! : stripMarkup(value)).trim();
@@ -370,7 +393,12 @@ export class MenuLabels {
         range.setEnd(node, source.trimEnd().length);
         const alpha = opacity(parent, alphas);
         if (alpha < 0.05) continue;
-        const box = measureLabel(node, row, range);
+        // A delegated handler can read the method from event.target.dataset.
+        // Do not draw its translation in the button's unrelated empty space.
+        // Keep the button itself for focus/hover hints if the child is too small.
+        const target = parent !== row && parent instanceof HTMLElement && row.contains(parent) &&
+          Object.keys(parent.dataset).length && getComputedStyle(parent).pointerEvents !== 'none' ? parent : row;
+        const box = measureLabel(node, target, range);
         const obstacles = covers(parent, bounds);
         if (obstacles.length) {
           const source = box?.text ?? range.getBoundingClientRect();
@@ -393,7 +421,7 @@ export class MenuLabels {
           this.canvas.font = weight + ' ' + size + 'px ' + box.font;
           return Math.ceil(this.canvas.measureText(s).width) + 2;
         };
-        const pos = label.plain && !/[\r\n]/.test(value) && placeLabel(row, box, source.trim(), value,
+        const pos = label.plain && !/[\r\n]/.test(value) && placeLabel(target, box, source.trim(), value,
           look.translationOnly, measure, !!this.ink?.supports(parent));
         if (!pos) {
           showHint();
