@@ -11,6 +11,89 @@ const page = { scene: 'page', partial: true } as const;
 const source = 'The gates open early.';
 const response = '[“大门，提前开放。”]';
 
+const line = 'The night train stops at platform 2.\n\nNext train at 8:30.';
+const multiline = '夜班列车停靠２号月台。\n\n下一班车在8:30发车。';
+const notice = '夜班列车停靠2号月台。🚆\n\n下一班车在8:30发车。';
+const badEnd = (body: string) => JSON.stringify([body]).slice(0, -2) + '”]';
+
+it('recovers the lone curved end of a streamed JSON string without modifying its contents or caching it', async () => {
+  const raw = badEnd(notice);
+  const chunks = [raw.slice(0, 2), raw.slice(2, raw.indexOf('\\') + 1),
+    raw.slice(raw.indexOf('\\') + 1, -2), raw.slice(-2)];
+  const sse = () => new Response([
+    ...chunks.map(content => ({ choices: [{ delta: { content } }] })),
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    { choices: [], usage: { prompt_tokens: 44, completion_tokens: 25 } },
+  ].map(obj => 'data: ' + JSON.stringify(obj) + '\n\n').join('') + 'data: [DONE]\n\n',
+  { headers: { 'Content-Type': 'text/event-stream' } });
+  const { service, settings, calls, store } = await setup(sse);
+  const result = await service.translateSome([line], settings, page);
+  expect(result.errors.map(Boolean)).toEqual([false]);
+  expect(result.translations).toEqual([notice]);
+  expect(result.temporary).toEqual([true]);
+  expect(calls).toHaveLength(2);
+  expect(await service.lookup([line], settings, page)).toEqual([null]);
+  expect(await new TranslationService(store).lookup([line], settings, page)).toEqual([null]);
+});
+
+it('limits a mismatched end quote to a single corroborated page item after ordinary recovery fails', async () => {
+  const text = 'The lanterns are lit.';
+  const answer = '  路灯，亮了！  ';
+  const malformed = badEnd(answer);
+  const valid = '“路灯已点亮”，这是原文里的引号。';
+  for (const success of [1, 2, 3, 0]) {
+    const { service, settings, calls } = await setup((_, _model, n) => n === success
+      ? JSON.stringify([valid]) : malformed, success === 3 ? ['small', 'deepseek'] : ['small']);
+    const result = await service.translateSome([text], settings, page);
+    expect(result.translations).toEqual([success ? valid : answer]);
+    expect(calls).toHaveLength(success || 2);
+    expect(result.temporary).toEqual(success ? undefined : [true]);
+  }
+  for (const scene of ['input', 'selection', 'page'] as const) {
+    const { service, settings } = await setup(() => malformed);
+    await expect(service.translate([text], settings, { scene })).rejects.toThrow('返回的译文格式不对');
+  }
+});
+
+it('keeps malformed batch items separate and never reuses an unconfirmed split reply', async () => {
+  const second = 'The market closes early.';
+  const raw = badEnd('大门提前开放。');
+  const { service, settings, calls } = await setup(input => {
+    if (input.length === 2) return '["一个错误的结果。”]';
+    return input[0] === source ? raw : '["市场提前关闭。"]';
+  });
+  const result = await service.translateSome([source, second], settings, page);
+  expect(calls).toHaveLength(4);
+  expect(result.translations).toEqual(['大门提前开放。', '市场提前关闭。']);
+  expect(result.temporary).toEqual([true, false]);
+  expect(await service.lookup([source, second], settings, page)).toEqual([null, '市场提前关闭。']);
+
+  for (const prior of ['大门提前开放。', badEnd('大门今天关闭。'), '[“大门提前开放。”]']) {
+    const isolated = await setup((_, _model, attempt) => attempt === 1 ? prior : raw);
+    expect((await isolated.service.translateSome([source], isolated.settings, page)).errors[0]).toBeTruthy();
+  }
+});
+
+it('never joins slots, guesses a quotation, or accepts damaged JSON escapes or conflicting replies', async () => {
+  for (const raw of [
+    '["甲","乙”]', '["甲”，"乙”]', '["甲”，“乙”]', '["甲”,”乙”]', '["甲”] ["乙”]',
+    '["甲\\n\\q乙”]', '["甲\\”]', '["甲\n乙”]', '["\\udc00乙”]', '["她说“走吧。”]',
+    '["她说\\u201c走吧。”]', '["前言”] ignored', '["<g1>内容</g1>”]', '["抱歉，我无法翻译。”]',
+    '["参考文字”]', '["今天有3场活动。”]', '[“不对称"]', '[“甲\\n乙”]', '["甲”', '["甲” ] ]',
+  ]) {
+    const { service, settings } = await setup(() => raw);
+    const result = await service.translateSome([source], settings, { ...page, before: ['参考文字'] });
+    expect(result.errors[0], raw).toBeTruthy();
+    expect(result.translations).toEqual(['']);
+  }
+  for (const quoted of ['“The lamp is lit.”', 'The <g1>lamp</g1> is lit.', 'The ticket costs $10.']) {
+    const { service, settings } = await setup(() => badEnd('灯亮了。'));
+    expect((await service.translateSome([quoted], settings, page)).errors[0]).toBeTruthy();
+  }
+  const { service, settings } = await setup((_, _model, n) => n === 1 ? badEnd(notice) : badEnd(multiline));
+  expect((await service.translateSome([line], settings, page)).errors[0]).toBeTruthy();
+});
+
 async function setup(
   reply: (input: string[], model: string, attempt: number) => string | Response | Promise<string>,
   models = ['small'], kind: 'openai' | 'anthropic' = 'openai',
