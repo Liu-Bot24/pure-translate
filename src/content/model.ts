@@ -50,4 +50,10 @@ export interface Passage {
   sameLine: boolean;
   /** Keep the original control untouched, including while waiting. */
   separateOnly?: boolean;
+  /** An introductory heading or lead sharing a header with other page controls. */
+  introHeader?: Element;
+  /** Individual flex items form one heading, not separate captions. */
+  glyphRow?: boolean;
+  /** Size of visible source text when inheriting from the host would hide a bilingual translation. */
+  visibleFontPx?: number;
 }

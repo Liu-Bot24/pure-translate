@@ -224,6 +224,9 @@ def inputs_and_menus(env):
       <input id=private autocomplete=current-password value=SecretFieldProbe>
       <input id=blocked class=blocked value=HiddenFieldProbe>
       <input id=pass type=password value=PassFieldProbe>
+      <input id=zero style="font-size:0" value=InvisibleFieldProbe>
+      <textarea id=cut style="position:absolute;clip:rect(0,0,0,0)">ClippedFieldProbe</textarea>
+      <div id=part contenteditable=true>DraftStartProbe<span style="font-size:0">HiddenRunProbe</span>DraftEndProbe</div>
       <input id=good value=OrdinaryFieldProbe>
       <input id=delayed value=DelayedFieldProbe>
       <div contenteditable=true id=mixed>OrdinaryProbe<span hidden>ConcealedPartProbe</span>FinalPartProbe</div>
@@ -232,7 +235,7 @@ def inputs_and_menus(env):
       <p>OtherBodyProbe</p></main>"""
     t = env.open("/editing")
     t.wait_for_timeout(280)
-    for key in ["otp", "cc", "masked", "private", "blocked", "pass", "mixed"]:
+    for key in ["otp", "cc", "masked", "private", "blocked", "pass", "mixed", "zero", "cut", "part"]:
         mark = len(calls)
         t.locator("#" + key).focus()
         t.keyboard.press("End")
@@ -280,10 +283,19 @@ def context_boundaries(env):
     configure(env, smart=True, skipLangs=["de"])
     name = "/disclosure"
     template = """<!doctype html><title>TitleProbe</title>
-    <meta name=description content=MetaProbe><main>
+    <meta name=description content=MetaProbe><style>x-item{display:block}</style><main>
     <p id=ok>OpeningProbe</p>
     <p lang=de>SkippedLangProbe</p>
     <p style="content-visibility:hidden">ConcealedCssProbe</p>
+    <p style="position:absolute;clip:rect(1px,1px,1px,1px)">EmptyClipProbe</p>
+    <div style="clip-path:inset(50%)">InsetConcealProbe</div>
+    <p style="font-size:0">NoVisibleFontProbe<span style="font-size:16px">VisibleFontProbe</span></p>
+    <x-item><template shadowrootmode=open><slot style="font-size:0"></slot></template>ConcealedSlotTextProbe</x-item>
+    <x-item><template shadowrootmode=open><div style="font-size:0"><slot></slot></div></template>ConcealedWrapProbe</x-item>
+    <x-item style="font-size:0"><template shadowrootmode=open><slot style="font-size:18px"></slot></template>RestoredSlotFontProbe</x-item>
+    <x-item><template shadowrootmode=open><slot style="font-size:0"></slot></template>
+        ConcealedSiblingProbe <span style="font-size:17px">VisibleProjectedChildProbe</span>
+    </x-item>
     <p style="display:block" hidden>OverriddenHiddenProbe</p>
     <div role=TEXTBOX>RoleCaseProbe</div>
     <div id=sh><span slot=first>SlotHiddenProbe</span><span slot=second>SlotDraftProbe</span>
@@ -298,7 +310,10 @@ def context_boundaries(env):
     env.set_active(page, True)
     page.wait_for_timeout(2100)
     seen = found(mark)
-    permitted = {"OpeningProbe", "SlotSafeProbe"}
+    permitted = {"OpeningProbe", "SlotSafeProbe", "VisibleFontProbe", "RestoredSlotFontProbe", "VisibleProjectedChildProbe"}
+    e.check("投影文字依据插槽的实际字号，保留自行恢复字号的子元素",
+            {"RestoredSlotFontProbe","VisibleProjectedChildProbe"} <= seen and
+            not {"ConcealedSlotTextProbe","ConcealedWrapProbe","ConcealedSiblingProbe"}.intersection(seen))
     e.check(
         "读页和正文会处理普通文字、可见插槽",
         permitted <= seen and any(kind == "read" for kind, *_ in calls[mark:]),
@@ -1054,6 +1069,122 @@ def selected_lines(env):
         t.close()
 
 
+def frame_selections(env):
+    """An explicit selection can include site chrome, but never its hidden text."""
+    for tag, css, expected in [
+        ('nav', 'font-size:0', False), ('footer', 'font-size:0', False),
+        ('header', 'font-size:0', False), ('header', 'font-size:17px', True),
+        ('section', 'clip-path:inset(50% 0px)', False), ('section', 'clip-path:inset(0 49%)', True),
+    ]:
+        configure(env, range='main', selectionMode='auto')
+        env.message({'type':'clearCache'})
+        e.PAGES['/cross-frame'] = f"""<!doctype html><html lang=en><body>
+          <p>StartMarkerProbe</p><{tag} style="{css}">FrameMarkerProbe</{tag}><p>LastMarkerProbe</p></body>"""
+        page = env.open('/cross-frame')
+        try:
+            page.wait_for_timeout(230)
+            mark = len(calls)
+            page.keyboard.press('Control+a')
+            page.wait_for_timeout(880)
+            selected = 'FrameMarkerProbe' in page.evaluate('getSelection().toString()')
+            e.check(f'全选跨过 {tag} {css}，只允许可见文本进入请求',
+                    selected and ('FrameMarkerProbe' in found(mark)) == expected)
+        finally:
+            page.close()
+
+
+def empty_clips(env):
+    shapes = ['inset(50% 0)', 'inset(0 100% 0 0)', 'inset(15% 5% 85% 0)', 'inset(55% round 5px)',
+              'circle(0px at 20% 35%)', 'ellipse(0% 20%)', 'polygon(0 0, 0 0, 0 0)']
+    visible = ['inset(0 5%)', 'inset(0 40% 0 -10%)', 'circle(45%)', 'ellipse(30% 40%)',
+               'polygon(0 0, 100% 0, 100% 100%)']
+    cases = ''.join(f'<p id=mask{i} style="clip-path:{shape}">Mask{i}Probe</p>'
+                    for i, shape in enumerate(shapes+visible))
+    configure(env, smart=True, range='main')
+    env.message({'type':'clearCache'})
+    e.PAGES['/cut-out'] = """<!doctype html><html lang=en><body>
+      <header class=hero><h1>CityGuideProbe</h1>
+        <div class=subtitle>TourIntroProbe <span style="display:inline-block;clip-path:inset(0 50%)">ClippedIntroProbe</span></div>
+      </header>""" + cases + ''.join(f'<p>{v}</p>' for v in e.ASTRO*2)
+    page = env.open('/cut-out', 1100, 3100)
+    try:
+        mark = len(calls)
+        env.set_active(page, True)
+        ordinary = {f'Mask{i}Probe' for i in range(len(shapes), len(shapes)+len(visible))}
+        ordinary |= {'CityGuideProbe','TourIntroProbe'}
+        hidden = {f'Mask{i}Probe' for i in range(len(shapes))}
+        wait_for(page, lambda: ordinary <= found(mark))
+        page.wait_for_timeout(450)
+        e.check('完全裁掉的内容不进入正文或智能上下文，包括新识别的页头',
+                not (found(mark) & (hidden | {'ClippedIntroProbe'})) and any(k=='read' for k,_,_ in calls[mark:]))
+        e.check('部分裁剪和可见导语仍会翻译', ordinary <= found(mark))
+        page.evaluate("mask0.style.clipPath='none'")
+        e.check('解除裁剪后正常翻译', wait_for(page,lambda:'Mask0Probe' in found(mark)))
+    finally:
+        env.set_active(page, False)
+        page.close()
+
+
+def element_combinations(env):
+    """Each independently tagged shape has one visible and 16 protected variants."""
+    shapes = [
+        '<p {a}>{t}</p>',
+        '<div><span {a}>{t}</span></div>',
+        '<div role=article><header><h2 {a}>{t}</h2><p>Winter collection</p></header></div>',
+        '<header class=hero role=banner><h1 {a}>{t}</h1><p>Community exhibition</p></header>',
+        '<figure><figcaption {a}>{t}</figcaption></figure>',
+        '<dl><dt {a}>{t}</dt></dl>',
+        '<table><tr><td {a}>{t}</td></tr></table>',
+        '<details open><summary>Opening days</summary><p {a}>{t}</p></details>',
+        '<x-leaf><template shadowrootmode=open><p {a}>{t}</p></template></x-leaf>',
+        '<x-projection><template shadowrootmode=open><div {a}><slot></slot></div></template><p>{t}</p></x-projection>',
+        '<x-dynamic></x-dynamic>',
+    ]
+    attributes = ['', 'hidden', 'aria-hidden="TRUE"', 'inert', 'translate=no', 'class=notranslate',
+                  'class=excluded', 'class=visually-hidden', 'contenteditable=true', 'role=textbox',
+                  'style="display:none"', 'style="visibility:hidden"', 'style="opacity:0"',
+                  'style="content-visibility:hidden"', 'style="position:absolute;clip:rect(0,0,0,0)"',
+                  'style="clip-path:inset(50%)"', 'style="font-size:0"']
+    parts, late, allowed = [], [], set()
+    for i, shape in enumerate(shapes):
+        for j, attr in enumerate(attributes):
+            tag = f'Case{i}Mask{j}Probe'
+            if not attr:
+                allowed.add(tag)
+            words = 'Local notice ' + tag
+            if shape.startswith('<x-dynamic'):
+                late.append(f'<p {attr}>{words}</p>')
+            parts.append('<section>' + shape.format(a=attr,t=words) + '</section>')
+    # Inherit the font from the slot. A global font rule would make
+    # the slotted paragraph visible even under a zero-size parent.
+    heading = """<!doctype html><html lang=en><style>
+      *{margin:0;padding:0}body{font:15px/18px Arial}x-leaf,x-projection,x-dynamic{display:block}
+      </style><body>"""
+    filler = ''.join(f'<p>Extra {i} {s}</p>' for i,s in enumerate(e.ASTRO*2))
+    # Keep the header cases outside main to exercise the actual introduction filter.
+    e.PAGES['/combinations'] = heading + ''.join(parts) + '<main>' + filler + '</main>'
+    for mode in ('bilingual','translationOnly'):
+        configure(env,smart=True,exclude='.excluded')
+        env.patch(displayMode=mode)
+        env.message({'type':'clearCache'})
+        page = env.open('/combinations',1160,9500)
+        mark = len(calls)
+        env.set_active(page,True)
+        page.wait_for_timeout(1300)
+        page.evaluate("""texts=>document.querySelectorAll('x-dynamic').forEach((x,i)=>
+            x.attachShadow({mode:'open'}).innerHTML=texts[i])""",late)
+        wait_for(page,lambda:allowed <= found(mark))
+        page.wait_for_timeout(410)
+        actual = set().union(*(tags for k,tags,_ in calls[mark:] if k=='translate'))
+        e.check(mode+' 各结构的可见对照样本均送到翻译器',allowed <= actual,
+                ','.join(sorted(allowed-actual)))
+        e.check(mode+' 组合测试覆盖上下文且所有受保护样本均未发出',
+                any(k=='read' for k,_,_ in calls[mark:]) and not (found(mark)-allowed),
+                ','.join(sorted(found(mark)-allowed)))
+        env.set_active(page,False)
+        page.close()
+
+
 if __name__ == "__main__":
     with local_browser(Path(e.EXT), Recorder) as env:
         queue_checks(env, 1)
@@ -1080,5 +1211,8 @@ if __name__ == "__main__":
         rendered_selection(env)
         frame_scope_updates(env)
         selected_lines(env)
+        frame_selections(env)
+        empty_clips(env)
+        element_combinations(env)
     print(f"{sum(e.results)}/{len(e.results)} 通过")
     sys.exit(0 if all(e.results) else 1)

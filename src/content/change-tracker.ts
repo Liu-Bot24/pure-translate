@@ -1,5 +1,8 @@
 import { CUSTOM_STYLE_ELEMENT_ID, STYLE_ELEMENT_ID, TRANSLATION_TAG } from './model';
 import { OVERLAY_TAG } from './overlay';
+import { SCREEN_READER_ONLY } from './source-policy';
+import { introChanged } from './segmenter';
+import { scopeSignals, type SiteRule } from './site-rules';
 
 export interface PageChanges {
   arrived: Set<Element>;
@@ -11,11 +14,14 @@ export interface PageChanges {
   /** Elements that switched into or out of aria-hidden="true". */
   ariaChanged: Set<Element>;
   scopeChanged: Set<Element>;
+  /** Hosts whose projected or fallback text may have changed eligibility. */
+  redistributed: Set<Element>;
 }
 
 export interface ChangeTracker {
-  start(root: Node): void;
+  start(root: Node, rule?: SiteRule): void;
   watch(root: ShadowRoot): void;
+  redistribute(root: ShadowRoot): void;
   add(element: Element): void;
   readonly pending: boolean;
   readonly scopePending: boolean;
@@ -33,7 +39,7 @@ const WATCHED: MutationObserverInit = {
   childList: true,
   characterData: true,
   // Only these attributes, so that other attribute churn on the page costs nothing.
-  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'href', 'role', 'inert', 'translate', 'class', 'open', 'hidden'],
+  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'aria-level', 'href', 'role', 'inert', 'translate', 'class', 'id', 'open', 'hidden'],
   attributeOldValue: true,
   subtree: true,
 };
@@ -59,8 +65,36 @@ export function createChangeTracker(options: {
   let editable = new Set<Element>();
   let ariaChanged = new Set<Element>();
   let scopeChanged = new Set<Element>();
+  let redistributed = new Set<Element>();
+  let watchingShadow = false;
   let ariaMenus = new WeakSet<Element>();
   let detached = false;
+  let signals = scopeSignals();
+  let watched = WATCHED;
+
+  function redistribute(root: ShadowRoot) {
+    if (!root.isConnected) return;
+    // An inner custom element may receive a slot from its enclosing
+    // shadow tree. Its projected text belongs to the outer host.
+    let host = root.host;
+    while (!redistributed.has(host)) {
+      arrived.add(host);
+      redistributed.add(host);
+      const tree = host.getRootNode();
+      if (!(tree instanceof ShadowRoot) || !host.querySelector('slot')) break;
+      host = tree.host;
+    }
+  }
+
+  // A detached slot cannot bubble slotchange. Changing an ancestor's
+  // exclusion leaves its assignment unchanged but can still hide its text.
+  function checkSlots(element: Element, owner: Node = element) {
+    if (!watchingShadow) return;
+    const root = owner.getRootNode();
+    if (root instanceof ShadowRoot && (element.localName === 'slot' || element.querySelector('slot'))) {
+      redistribute(root);
+    }
+  }
 
   /** True when the records held something of the page's doing. */
   function collect(records: MutationRecord[], ours = false): boolean {
@@ -68,9 +102,17 @@ export function createChangeTracker(options: {
     for (const record of records) {
       const { type, target, addedNodes, removedNodes } = record;
       // Drop ordinary class churn before touching ancestors or scheduling scans.
-      if (record.attributeName === 'class' &&
-          /(?:^|\s)notranslate(?:\s|$)/.test(record.oldValue ?? '') ===
-          (target as Element).classList.contains('notranslate')) continue;
+      if (record.attributeName === 'class') {
+        const current = (target as Element).getAttribute('class');
+        if (record.oldValue === current) continue;
+        const before = record.oldValue ?? '';
+        const after = current ?? '';
+        const excluded = /(?:^|\s)notranslate(?:\s|$)/;
+        if (excluded.test(before) === excluded.test(after) &&
+            SCREEN_READER_ONLY.test(before) === SCREEN_READER_ONLY.test(after) &&
+            !introChanged(target as Element, 'class', before, after) &&
+            !signals.classChanged(target as Element, record.oldValue, current)) continue;
+      }
       if ((isElement(target) ? target : target.parentElement)?.closest(OURS)) continue;
       if (type === 'characterData') {
         if (!isText(target) || ours) continue;
@@ -83,8 +125,11 @@ export function createChangeTracker(options: {
         const element = target as Element;
         const name = record.attributeName;
         if (name === 'open' && element.localName !== 'details' && element.localName !== 'dialog') continue;
-        if (name === 'class' || name === 'role' || name === 'translate' || name === 'inert' ||
-            name === 'open' || name === 'hidden') {
+        if (name === 'aria-level' && !element.matches('[role="heading" i]')) continue;
+        if (name === 'id' && !signals.attributes.has(name) &&
+            !introChanged(element, name, record.oldValue ?? '', element.id)) continue;
+        if (name === 'class' || name === 'id' || name === 'role' || name === 'aria-level' || name === 'translate' || name === 'inert' ||
+            name === 'open' || name === 'hidden' || (name && signals.attributes.has(name))) {
           if (name !== 'class' && record.oldValue === element.getAttribute(name)) continue;
           // A former button can now be one inline fragment of its parent's
           // sentence. Release the old child as well as rescanning its parent.
@@ -98,7 +143,7 @@ export function createChangeTracker(options: {
         } else if (record.attributeName === 'aria-hidden') {
           // Menus can keep their box and all their nodes when opened. Repeated writes, empty
           // decorations and SVG icons don't need a visibility scan.
-          if ((record.oldValue === 'true') === (element.getAttribute('aria-hidden') === 'true')) continue;
+          if ((record.oldValue?.toLowerCase() === 'true') === (element.getAttribute('aria-hidden')?.toLowerCase() === 'true')) continue;
           if (element.closest('svg')) continue;
           if (!element.shadowRoot && (!element.firstChild ||
               (element.firstChild === element.lastChild && element.firstElementChild?.localName === 'svg'))) continue;
@@ -106,6 +151,7 @@ export function createChangeTracker(options: {
           ariaMenus.add(element);
         } else if (record.attributeName === 'slot') touched.add(target.parentNode ?? target);
         else editable.add(element);
+        checkSlots(element);
         found = true;
         continue;
       }
@@ -123,6 +169,7 @@ export function createChangeTracker(options: {
           displaced.add(node);
           found = true;
         } else if (isElement(node) || isText(node)) {
+          if (isElement(node)) checkSlots(node, target);
           source = detached = true;
         }
       }
@@ -149,13 +196,24 @@ export function createChangeTracker(options: {
     editable = new Set();
     ariaChanged = new Set();
     scopeChanged = new Set();
+    redistributed = new Set();
     detached = false;
   }
 
   return {
-    start: (root) => observer.observe(root, WATCHED),
-    watch: (root) => observer.observe(root, WATCHED),
+    start(root, rule) {
+      signals = scopeSignals(rule);
+      watched = signals.attributes.size
+        ? { ...WATCHED, attributeFilter: [...new Set([...WATCHED.attributeFilter!, ...signals.attributes])] } : WATCHED;
+      observer.observe(root, watched);
+    },
+    watch(root) {
+      watchingShadow = true;
+      observer.observe(root, watched);
+    },
+    redistribute,
     add(element) {
+      checkSlots(element);
       // An opening animation may release visibility or display after aria-hidden changed.
       // Only those menus need to split the surrounding paragraph again at actual reveal.
       if (ariaMenus.has(element)) ariaChanged.add(element);
@@ -171,19 +229,20 @@ export function createChangeTracker(options: {
       return detached || arrived.size > 0 || touched.size > 0 || displaced.size > 0 || editable.size > 0 || ariaChanged.size > 0;
     },
     get scopePending() {
-      return ariaChanged.size > 0 || scopeChanged.size > 0;
+      return ariaChanged.size > 0 || scopeChanged.size > 0 || redistributed.size > 0;
     },
     take() {
       collect(observer.takeRecords());
       const changes = {
         arrived: connected(arrived), touched: connected(touched), displaced, detached, editable,
-        ariaChanged: connected(ariaChanged), scopeChanged: connected(scopeChanged),
+        ariaChanged: connected(ariaChanged), scopeChanged: connected(scopeChanged), redistributed: connected(redistributed),
       };
       reset();
       return changes;
     },
     stop() {
       observer.disconnect();
+      watchingShadow = false;
       ariaMenus = new WeakSet();
       reset();
     },

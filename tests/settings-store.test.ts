@@ -139,6 +139,22 @@ describe('updating from an earlier version', () => {
     expect(stored()).toMatchObject({ pageEngine: 'provider:microsoft', selectionEngine: GOOGLE_ENGINE });
   });
 
+  it('keeps translation and editor choices across an update from 1.1.6', async () => {
+    await store.initializeInstall();
+    await keepEarlierDefaults('1.1.6');
+    expect(await store.fullSettings()).toMatchObject({
+      pageEngine: settings.BILIBILI_ENGINE, imageEngine: settings.BILIBILI_IMAGE_ENGINE, inputLang: '',
+    });
+
+    const choices = {
+      pageEngine: GOOGLE_ENGINE, imageEngine: '', inputLang: 'ja', inputShortcut: 'Alt+KeyJ',
+      displayMode: 'translationOnly' as const,
+    };
+    await store.saveFromAnywhere(choices, true);
+    await keepEarlierDefaults('1.1.6');
+    expect(await store.fullSettings()).toMatchObject(choices);
+  });
+
   it('applies Index 2B on a confirmed installation or reset but never to an existing choice', async () => {
     expect(normalizeSettings({}).pageEngine).toBe(FREE_POOL_ENGINE);
     await store.initializeInstall();

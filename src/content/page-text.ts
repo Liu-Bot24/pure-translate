@@ -34,7 +34,7 @@ export function readPageText(root: Element, maxChars: number, readText: (node: T
       if (node.nodeType !== 1) continue;
       const element = node as Element;
       if (LEFT_OUT.has(element.localName) || element.hasAttribute('hidden')) continue;
-      if (element.getAttribute('aria-hidden') === 'true') continue;
+      if (element.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
       const display = getComputedStyle(element).display;
       if (display === 'none') continue;
       const apart = (display !== 'inline' && display !== 'contents') || element.localName === 'br';

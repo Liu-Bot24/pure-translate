@@ -39,33 +39,112 @@ function clipping(host: Element, cache: ClipCache): Clip[] {
   return clip;
 }
 
+// A component may put its fixed height on an outer frame. Follow a single
+// column only, stopping at siblings and independent scrolling viewports.
+function clipsBeside(host: Element, { element, y }: Clip): boolean {
+  if (element === host || element === host.parentElement) return true;
+  if (!y || !element.contains(host)) return false;
+  for (let at = host.parentElement; at; at = at.parentElement) {
+    if (at.childElementCount !== 1) break;
+    if (at === element) return true;
+    if (/^(?:auto|scroll)$/.test(getComputedStyle(at).overflowY)) break;
+  }
+  return false;
+}
+
+// A copied code token can be wider than its card, or the original can have
+// a hanging indent. Only measure that range when a horizontal edge is hit.
+function newOverflow(output: Output, range: Range, text: DOMRect, box: DOMRect, margin: number): boolean {
+  const { host, nodes } = output.passage;
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (!first || !last || first.parentNode !== host || last.parentNode !== host ||
+      text.right <= box.left || text.left >= box.right) return true;
+  range.setStartBefore(first);
+  range.setEndAfter(last);
+  const original = range.getBoundingClientRect();
+  // Never accept clipped prose just because a longer original already
+  // overflowed. Allow a small inherited indent, or the unchanged code
+  // fragment alone if every translated run on either side still fits.
+  const left = Math.max(box.left - 2 * margin, Math.min(original.left, box.left) - margin);
+  const right = Math.min(box.right + 2 * margin, Math.max(original.right, box.right) + margin);
+  if (text.left >= left && text.right <= right) return false;
+  if (!output.element || original.width <= box.width || !output.element.querySelector('code')) return true;
+  const words = document.createTreeWalker(output.element, NodeFilter.SHOW_TEXT);
+  while (words.nextNode()) {
+    if (words.currentNode.parentElement?.closest('code')) continue;
+    range.selectNodeContents(words.currentNode);
+    const run = range.getBoundingClientRect();
+    if (run.width && (run.left < box.left - margin || run.right > box.right + margin)) return true;
+  }
+  return false;
+}
+
 /** Read the original box before a batch paints. Do not force a width back onto the page. */
-export function measureLayout(output: Output, cache: ClipCache): Baseline | null {
+export function measureLayout(output: Output, cache: ClipCache, beside = false): Baseline | null {
   const { host } = output.passage;
   if (!(host instanceof HTMLElement)) return null;
+  const clip = clipping(host, cache);
+  // A bilingual label in a fixed-height card can be present in the DOM
+  // but completely cut off. Don't watch normal, freely flowing paragraphs.
+  if (beside && !output.passage.introHeader && !output.passage.glyphRow &&
+      !clip.some(c => clipsBeside(host, c))) return null;
   const rect = host.getBoundingClientRect();
   if (!rect.width || !rect.height || getComputedStyle(host).writingMode !== 'horizontal-tb') return null;
-  return { host, width: rect.width, height: rect.height, clip: clipping(host, cache) };
+  return { host, width: rect.width, height: rect.height, clip };
 }
 
 function fails(output: Output, before: Baseline): boolean {
   const { host, width, height, clip } = before;
   const rect = host.getBoundingClientRect();
   if (!rect.width && !rect.height) return false; // tab, carousel or menu hidden by the site
-  const font = parseFloat(getComputedStyle(host).fontSize);
+  const style = getComputedStyle(host);
+  if (output.element && output.passage.glyphRow &&
+      (style.display !== 'flex' || style.flexWrap !== 'wrap' || style.flexDirection !== 'row')) return true;
+  const font = parseFloat(style.fontSize);
   if (!rect.height || !rect.width) return true;
   const column = rect.width < 2.2 * font && width >= 4 * font && rect.height >= Math.max(height * 1.8, 4 * font);
   if (!clip.length && !column) return false;
   const range = document.createRange();
-  for (const { node } of output.passage.sources) {
+  // Centred copy in a clipped header can push the *next* link out of
+  // reach while the translated words themselves still fit. Check the group.
+  const header = output.passage.introHeader;
+  if (header && host.parentElement && header.contains(host)) {
+    range.selectNodeContents(host.parentElement);
+    const group = range.getBoundingClientRect();
+    for (const { element, x, y } of clip) {
+      if (!element.contains(host.parentElement)) continue;
+      const box = element.getBoundingClientRect();
+      if (x && (group.left < box.left - 2 || group.right > box.right + 2)) return true;
+      if (y && (group.top < box.top - 2 || group.bottom > box.bottom + 2)) return true;
+    }
+  }
+  const beside = !header && output.element;
+  for (const { node } of beside ? [{ node: beside }] : output.passage.sources) {
     range.selectNodeContents(node);
     const text = range.getBoundingClientRect();
+    if (beside && !text.height && !text.width) return true;
     if (column && text.height > 3 * font) return true;
-    for (const { element, x, y } of clip) {
+    for (const edge of clip) {
+      const { element, x, y } = edge;
+      if (beside && !clipsBeside(host, edge)) continue;
       const box = element.getBoundingClientRect();
+      // A carousel may have moved the entire slide out of view. Being off
+      // stage is temporary, but rejecting a translation is sticky.
+      if (beside && element !== host && ((x && (rect.right <= box.left || rect.left >= box.right)) ||
+          (y && (rect.bottom <= box.top || rect.top >= box.bottom)))) continue;
       const margin = Math.max(2, font * .15);
-      if (x && (text.left < box.left - margin || text.right > box.right + margin)) return true;
-      if (y && (text.top < box.top - margin || text.bottom > box.bottom + margin)) return true;
+      if (x && (!beside || element === host || element === host.parentElement) &&
+          (text.left < box.left - margin || text.right > box.right + margin) &&
+          (!beside || newOverflow(output, range, text, box, margin))) return true;
+      if (y && (text.top < box.top - margin || text.bottom > box.bottom + margin)) {
+        // The text may be below a scrollport's fold but still reachable.
+        // The outer frame must expose the entire scrollport for this to hold.
+        if (beside && element !== host && /^(?:auto|scroll)$/.test(style.overflowY) &&
+            host.scrollHeight > host.clientHeight && host.clientHeight > 0 &&
+            rect.top >= box.top - margin && rect.bottom <= box.bottom + margin) continue;
+        return true;
+      }
     }
   }
   return false;
@@ -111,6 +190,7 @@ export class LayoutGuard {
   }
 
   forget(output: Output) {
+    if (!this.active.has(output)) return;
     this.pending.delete(output);
     this.refresh.delete(output);
     for (const { element } of this.active.get(output)?.clip ?? []) {

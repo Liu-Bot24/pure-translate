@@ -2,7 +2,12 @@ import { parentAcross, type PlayerBoundary } from './player-boundary';
 import type { SiteRule } from './site-rules';
 
 const PRIVATE_AUTOCOMPLETE = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S+|webauthn)(?=\s|$)/i;
-const PROTECTED = '[hidden],[inert],[aria-hidden="true" i],[translate="no" i],.notranslate';
+const PROTECTED = '[hidden],[inert],[aria-hidden="true" i]';
+const OPT_OUT_ATTRIBUTE = '[translate="no" i]';
+const OPT_OUT_CLASS = '.notranslate';
+const NO_TRANSLATE = OPT_OUT_ATTRIBUTE + ',' + OPT_OUT_CLASS;
+/** Use the same class boundaries for scanning and for a later reveal. */
+export const SCREEN_READER_ONLY = /(?:^|\s)(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text|screen-reader-only|show-for-sr|u-hidden-visually|a11y-hidden|assistive-text|element-invisible)(?:\s|$)/;
 export const ACTION_SELECTOR = 'a[href],button,summary,input,select,textarea,label,[onclick],[contenteditable],' +
   '[aria-controls],[aria-haspopup],[role="button" i],[role="option" i],[role="link" i],[role="tab" i],' +
   '[role="menuitem" i],[role="switch" i],[role="radio" i],[role="checkbox" i],[role="treeitem" i]';
@@ -22,8 +27,7 @@ const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', '']);
 // translation. Honour that for automatic reading. Only a direct request
 // can translate there, and nested opt-outs still apply to every request.
 export function documentOptedOut(): boolean {
-  const off = '[translate="no" i],.notranslate';
-  return document.documentElement.matches(off) || !!document.body?.matches(off);
+  return document.documentElement.matches(NO_TRANSLATE) || !!document.body?.matches(NO_TRANSLATE);
 }
 
 export function plainField(field: HTMLInputElement | HTMLTextAreaElement): boolean {
@@ -33,6 +37,38 @@ export function plainField(field: HTMLInputElement | HTMLTextAreaElement): boole
 export function masked(style: CSSStyleDeclaration) {
   const security = style.getPropertyValue('-webkit-text-security');
   return !!security && security !== 'none';
+}
+
+/** Only reject shapes with provably zero area. Use computed CSS spelling,
+ * and leave partial masks, negative offsets and unresolved units alone. */
+function emptyClip(path: string): boolean {
+  if (!path || path === 'none') return false;
+  if (path.startsWith('inset(') && path.endsWith(')')) {
+    const edges = path.slice(6, -1).split(' round ', 1)[0]!.split(' ');
+    if (!edges.length || edges.length > 4 || !edges.every(s => /^[\d.]+(?:px|%)$/.test(s))) return false;
+    // Positive pixel offsets can only reduce the remaining area.
+    const value = (s: string) => s.endsWith('%') ? parseFloat(s) : 0;
+    const top = value(edges[0]!);
+    const right = edges[1] ? value(edges[1]) : top;
+    const bottom = edges[2] ? value(edges[2]) : top;
+    const left = edges[3] ? value(edges[3]) : right;
+    return top + bottom >= 100 || left + right >= 100;
+  }
+  if (/^(?:circle|ellipse)\(0(?:px|%)(?: |\))/.test(path) ||
+      /^ellipse\([\d.]+(?:px|%) 0(?:px|%)(?: |\))/.test(path)) return true;
+  if (path.startsWith('polygon(') && path.endsWith(')')) {
+    const vertices = path.slice(8, -1).split(', ');
+    return vertices.length > 1 && vertices.every(v => v === vertices[0]);
+  }
+  return false;
+}
+
+export function concealedByStyle(style: CSSStyleDeclaration): boolean {
+  if (style.opacity === '0' || style.contentVisibility === 'hidden') return true;
+  if (emptyClip(style.clipPath)) return true;
+  if (!style.clip || style.clip === 'auto' || (style.position !== 'absolute' && style.position !== 'fixed')) return false;
+  const edges = /^rect\(([-.\d]+)px, ([-.\d]+)px, ([-.\d]+)px, ([-.\d]+)px\)$/.exec(style.clip);
+  return !!edges && (+edges[1]! >= +edges[3]! || +edges[4]! >= +edges[2]!);
 }
 
 /** Light DOM ancestry still decides site rules even where a slot renders it elsewhere. */
@@ -47,11 +83,27 @@ export function closestAcross(node: Node, selector: string): Element | null {
   return null;
 }
 
-export function visible(element: Element, rule?: SiteRule): boolean {
+/** Draft.js and other editors opt their own surface out of page translation.
+ * A trusted shortcut can override only the document and editor markers that
+ * already existed at that keystroke, never a new or nested opt-out. */
+export function inputScope(element: HTMLElement) {
+  const roots: Element[] = [element, document.body, document.documentElement].filter(Boolean);
+  const attribute = roots.filter(el => el.matches(OPT_OUT_ATTRIBUTE));
+  const cssClass = roots.filter(el => el.matches(OPT_OUT_CLASS));
+  return {
+    element,
+    allows: (el: Element) => (!el.matches(OPT_OUT_ATTRIBUTE) || attribute.includes(el)) &&
+      (!el.matches(OPT_OUT_CLASS) || cssClass.includes(el)),
+  };
+}
+
+export type InputScope = ReturnType<typeof inputScope>;
+
+export function visible(element: Element, rule?: SiteRule, input?: InputScope): boolean {
   if (element.matches(PROTECTED) || (rule?.exclude && element.matches(rule.exclude))) return false;
+  if (element.matches(NO_TRANSLATE) && !input?.allows(element)) return false;
   const style = getComputedStyle(element);
-  return style.display !== 'none' && style.visibility === 'visible' && style.opacity !== '0' &&
-    style.contentVisibility !== 'hidden' && !masked(style);
+  return style.display !== 'none' && style.visibility === 'visible' && !concealedByStyle(style) && !masked(style);
 }
 
 /** Check the rendered path as well as the ordinary parents. This includes
@@ -80,18 +132,24 @@ export function renderedSource(node: Node, rule?: SiteRule, scan?: (host: Elemen
 
 /** An explicit field translation can read editable text. It cannot lift a
  * protected subtree, a site exclusion or a credential field. */
-export function editorSource(node: Node, guard: PlayerBoundary, rule?: SiteRule): boolean {
+export function editorSource(node: Node, guard: PlayerBoundary, rule?: SiteRule, input?: InputScope): boolean {
+  if (input && !input.element.contains(node)) return false;
   if (!node.isConnected || guard.isInside(node) || (rule?.include && !closestAcross(node, rule.include))) return false;
+  // Only the text's own font matters: an inner editor can restore a
+  // visible font underneath a zero-size outer wrapper.
+  const owner = node instanceof Text ? (node.assignedSlot ?? parentAcross(node)) :
+    node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node : null;
+  if (owner && getComputedStyle(owner).fontSize === '0px') return false;
   if (!renderedSource(node, rule, owner => {
     for (let el: Element | null = owner instanceof Element ? owner : owner.host; el; el = el.parentElement) {
-      if (!visible(el, rule) || PRIVATE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') ?? '')) return false;
+      if (!visible(el, rule, input) || PRIVATE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') ?? '')) return false;
     }
     return true;
   })) return false;
   for (let at = node instanceof Element ? node : parentAcross(node); at; at = parentAcross(at)) {
-    if (!visible(at, rule) || PRIVATE_AUTOCOMPLETE.test(at.getAttribute('autocomplete') ?? '')) return false;
+    if (!visible(at, rule, input) || PRIVATE_AUTOCOMPLETE.test(at.getAttribute('autocomplete') ?? '')) return false;
     if (at instanceof HTMLInputElement && !plainField(at)) return false;
-    if (at.matches('script,style,template,svg,canvas,.sr-only,.visually-hidden,.screen-reader-only')) return false;
+    if (at.matches('script,style,template,svg,canvas') || SCREEN_READER_ONLY.test(at.getAttribute('class') ?? '')) return false;
   }
   return true;
 }

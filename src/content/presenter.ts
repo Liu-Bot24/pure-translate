@@ -53,6 +53,8 @@ class State implements Output {
   direct: TextWrite[] | null = null;
   separate: Output['separate'] = null;
   rejected: string | null = null;
+  inlineBeside: string | null = null;
+  rejectedBeside: string | null = null;
   unstyled: string | null = null;
   get connected(): boolean {
     if (this.separate) return this.passage.host.isConnected;
@@ -68,7 +70,9 @@ class State implements Output {
   ) {}
 
   rebind(passage: Passage): void {
-    if (this.passage.nodes[0] !== passage.nodes[0]) this.unstyled = this.rejected = null;
+    if (this.passage.nodes[0] !== passage.nodes[0]) {
+      this.unstyled = this.rejected = this.inlineBeside = this.rejectedBeside = null;
+    }
     this.stale ||= !sameSources(passage, this.passage);
     this.passage = passage;
   }
@@ -204,6 +208,16 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   const styles = new InPlaceStyles();
   const guard = redraw && new LayoutGuard((output) => {
     const state = output as State;
+    if (state.element && state.shown?.kind === 'translation') {
+      // A fixed card can be too short for a second line but still wide
+      // enough for both texts. Try inline once, without resizing the card.
+      const { fillsHost, sameLine, introHeader, glyphRow } = state.passage;
+      if (fillsHost && !sameLine && !introHeader && !glyphRow && state.inlineBeside !== state.shown.value) {
+        state.inlineBeside = state.shown.value;
+      } else state.rejectedBeside = state.shown.value;
+      redraw(state);
+      return;
+    }
     if (state.shown?.kind !== 'translation' || !state.direct?.every(edit => writes.owns(edit))) return;
     // Give natural text one chance before falling back. Do not retry the same
     // decoration on every rescan of the same passage.
@@ -231,6 +245,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
       menuChanged = true;
     }
     if (state.element) {
+      guard?.forget(state);
       outputs.delete(state.element);
       state.element.remove();
       state.element = null;
@@ -251,8 +266,12 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
     setAttribute(element, 'lang', look.language.code);
     setAttribute(element, 'dir', look.language.rtl ? 'rtl' : 'auto');
     setAttribute(element, 'data-pt-style', look.style);
-    setAttribute(element, 'data-pt-inline', state.passage.sameLine && !row ? '' : null);
+    const font = state.passage.visibleFontPx;
+    if (font || element.style.fontSize) element.style.fontSize = font ? (font * look.fontScale / 100) + 'px' : '';
+    const inline = state.passage.sameLine || (view.kind === 'translation' && state.inlineBeside === view.value);
+    setAttribute(element, 'data-pt-inline', inline && !row ? '' : null);
     setAttribute(element, 'data-pt-row', row);
+    setAttribute(element, 'data-pt-intro', state.passage.introHeader ? '' : null);
     setAttribute(element, 'slot', slotOf(state.passage));
     if (state.stale || !sameView(state.shown, view)) {
       element.replaceChildren(renderView(state.passage, view));
@@ -264,7 +283,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
 
   type Plan =
     | { state: State; kind: 'remove' }
-    | { state: State; kind: 'beside'; view: View; row: HeadingRow | null }
+    | { state: State; kind: 'beside'; view: View; row: HeadingRow | null; baseline: ReturnType<typeof measureLayout> }
     | { state: State; kind: 'menu'; view: Extract<View, { kind: 'translation' }> }
     | { state: State; kind: 'separate'; view: View; reason: 'layout' | 'structure' }
     | { state: State; kind: 'direct'; view: View; edits: TextWrite[]; keep: boolean;
@@ -278,9 +297,15 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
     if (protectedLabel(passage)) {
       return view.kind === 'translation' ? { state, kind: 'menu', view } : { state, kind: 'remove' };
     }
+    if (passage.glyphRow && view.kind !== 'translation') return { state, kind: 'remove' };
     if (!look.translationOnly || view.kind !== 'translation') {
+      if (view.kind === 'translation' && state.rejectedBeside === view.value) {
+        return { state, kind: 'separate', view, reason: 'layout' };
+      }
       const row = view.kind === 'translation' ? headingRow(passage, state.element) : null;
-      return { state, kind: 'beside', view, row };
+      if (passage.glyphRow && !row) return { state, kind: 'separate', view, reason: 'layout' };
+      const baseline = guard && view.kind === 'translation' ? measureLayout(state, clips, true) : null;
+      return { state, kind: 'beside', view, row, baseline };
     }
     if (state.rejected === view.value) return { state, kind: 'separate', view, reason: 'layout' };
     const edits = planText(passage, view.value);
@@ -307,7 +332,9 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
       for (const plan of plans) {
         const { state } = plan;
         if (plan.kind === 'beside') {
+          if (state.element) guard?.forget(state);
           beside(state, plan.view, plan.row, look);
+          if (plan.baseline) guard?.watch(state, plan.baseline);
           continue;
         }
         if (plan.kind !== 'direct' || !plan.keep) clear(state);

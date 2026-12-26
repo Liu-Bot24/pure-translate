@@ -1,7 +1,7 @@
 """Browser checks for what unit tests cannot see: the extension loaded into a real Chromium.
 
 Usage: python tests/e2e/run_e2e.py [extension dir] [group ...]
-Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal.
+Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal, social-input, header-intro, elements.
 No group runs all of them.
 The extension dir defaults to .output/chrome-mv3 (run `pnpm build` first).
 
@@ -25,6 +25,7 @@ EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.j
 GROUPS = [a for a in ARGS if not os.path.isdir(a)] or [
     "ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage",
     "language", "turned", "hold", "controls", "aria", "layout", "inplace", "layout-guard", "rich", "ownership", "normal",
+    "social-input", "header-intro", "elements",
 ]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
@@ -165,9 +166,18 @@ ZH_PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><titl
 COST_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbour notes</title></head><body>
 <main>%s</main></body></html>""" % "".join(f"<p>{text}</p>" for text in COST)
 
-HIDDEN = ["Night trains still cross the viaduct twice a week, carrying freight that the motorway cannot take.",
-          "The signalman keeps a paper timetable pinned beside the levers although the screens have long replaced it.",
-          "On foggy mornings the whole valley hears the horn well before the locomotive comes round the bend."]
+# The foreground assertion below expects a context request. Use more than
+# 1,000 uncached characters, so the test actually exercises that path.
+HIDDEN = ["Night trains still cross the viaduct twice a week, carrying freight that the motorway cannot take. "
+          "A small depot beside the old station holds enough supplies to keep the town running when roads close in winter. "
+          "The crew checks the wagons one last time before the engine climbs out of the valley and disappears among the trees.",
+          "The signalman keeps a paper timetable pinned beside the levers although the screens have long replaced it. "
+          "It shows where the passenger train once stopped to collect letters from the villages along the river. "
+          "On the back someone has written the names of every driver who worked the route during its first ten years.",
+          "On foggy mornings the whole valley hears the horn well before the locomotive comes round the bend. "
+          "The sound travels across the water and echoes off a line of stone houses at the foot of the hill. "
+          "When the last carriage reaches the tunnel the station keeper walks along the platform to turn off the lamps. "
+          "Only the red light above the track stays on until the morning shift arrives."]
 HIDDEN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Viaduct</title></head><body>
 <main>%s</main></body></html>""" % "".join(f"<p>{text}</p>" for text in HIDDEN)
 
@@ -1694,6 +1704,9 @@ def main():
     from rich_text import group_rich, REPLIES as RICH_REPLIES
     from ownership import group_ownership
     from normal_content import group_normal_content
+    from social_input import group_social_input
+    from header_intro import group_header_intro
+    from element_coverage import group_elements
 
     site, model = serve(Site), serve(Model)
     runners = {"ui": group_ui, "fullscreen": group_fullscreen, "frames": group_frames, "context": group_context, "cost": group_cost,
@@ -1706,6 +1719,9 @@ def main():
     runners["rich"] = group_rich
     runners["ownership"] = group_ownership
     runners["normal"] = group_normal_content
+    runners["social-input"] = group_social_input
+    runners["header-intro"] = group_header_intro
+    runners["elements"] = group_elements
     with sync_playwright() as p:
         env = launch(p, tempfile.mkdtemp(prefix="pt-e2e-"), f"http://127.0.0.1:{site}", model)
         context, options = env.context, env.options

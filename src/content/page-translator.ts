@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { sendChecked } from './dispatch';
-import { ACTION_SELECTOR, closestAcross, documentOptedOut, editorSource, focusControl, renderedSource, visible } from './source-policy';
+import { ACTION_SELECTOR, closestAcross, documentOptedOut, editorSource, focusControl, renderedSource, visible, type InputScope } from './source-policy';
 import { selectionFor, textNodesIn } from './selection-range';
 import { pageAddress } from '@/lib/context-service';
 import { getLanguage } from '@/lib/languages';
@@ -17,7 +17,7 @@ import { readPageText } from './page-text';
 import { composedContains, createPlayerBoundary, parentAcross, type PlayerBoundary } from './player-boundary';
 import { createPresenter, type Output, type View } from './presenter';
 import { RENDER } from './in-place-styles';
-import { createRevealWatch } from './reveal-watch';
+import { createLateRootWatch, createRevealWatch } from './reveal-watch';
 import { createSegmenter } from './segmenter';
 import { findSiteRule, mergeSiteRule, type SiteRule } from './site-rules';
 import { isFullscreen, OVERLAY_TAG } from './overlay';
@@ -124,6 +124,18 @@ function isCovered(host: Host, roots: Pick<ReadonlySet<Host>, 'has'>): boolean {
   return false;
 }
 
+/** A newly mounted article may have a linked title immediately followed
+ * by prose. Leave standalone commands, menus and active targets untouched. */
+function articleLink({ host, sources, envelope }: Passage): boolean {
+  if (!(host instanceof HTMLElement) || !/^h[1-6]$/.test(host.localName) ||
+      !(host.parentNode instanceof ShadowRoot) || host.nextElementSibling?.localName !== 'p' ||
+      sources.length !== 1 || !(envelope instanceof HTMLAnchorElement) || envelope.parentElement !== host ||
+      sources[0]!.link !== envelope || !/^https?:$/.test(envelope.protocol) ||
+      envelope.matches('[role],[onclick],[tabindex],[aria-controls],[aria-haspopup],[download]') ||
+      envelope.onclick || host.parentNode.host.matches(':hover,:focus-within')) return false;
+  return !closestAcross(host, ACTION_SELECTOR + ',nav,header,footer,menu,dialog,[role],[tabindex],[popover]');
+}
+
 /** Text is as editable as what it sits in. */
 function isEditable(node: Node): boolean {
   const element = node instanceof Element ? node : node.parentElement;
@@ -226,11 +238,16 @@ export class PageTranslator {
     contentOnly: () => this.settings.range === 'main',
     minLength: () => this.settings.minChars,
     readText: (node) => this.presenter.readText(node),
+    ownsTranslation: element => !!this.presenter.outputOf(element),
     hidden: (el) => this.gate?.whenShown(el),
-    invisible: (el) => {
-      if (this.running) this.reveals.watch(el);
+    invisible: (el, waitForFont) => {
+      if (this.running) this.reveals.watch(el, waitForFont);
     },
     shadow: (root) => this.watchShadowRoot(root),
+    revealedWrapper: (host) => !!this.lateAreas?.has(host),
+    pendingComponent: (host, inline) => {
+      if (this.active) this.lateRoots.watch(host, inline);
+    },
   });
   private readonly tracker = createChangeTracker({
     edited: (node) => this.presenter.pageEdited(node),
@@ -246,6 +263,12 @@ export class PageTranslator {
       for (const element of elements) this.tracker.add(element);
       this.scheduleMutations();
     },
+  });
+  private readonly lateRoots = createLateRootWatch(root => {
+    if (!this.active || this.shadowRoots.has(root)) return;
+    (this.lateAreas ??= new WeakSet()).add(root);
+    this.tracker.redistribute(root);
+    this.scheduleMutations();
   });
   /** The page changed since every video's box was last read. */
   private guardStale = false;
@@ -276,6 +299,7 @@ export class PageTranslator {
   private mutationTimer: number | undefined;
 
   private shadowRoots = new Set<ShadowRoot>();
+  private introPairs = new WeakMap<Element, Element[]>();
   private gate: ViewportGate | null = null;
 
   private contextKey: string | undefined;
@@ -583,7 +607,7 @@ export class PageTranslator {
         this.scheduleMutations();
       },
     });
-    this.tracker.start(document.documentElement);
+    this.tracker.start(document.documentElement, this.rule);
     document.addEventListener('focusin', this.onShadowInteraction, true);
     document.addEventListener('pointerover', this.onShadowInteraction, true);
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
@@ -794,7 +818,7 @@ export class PageTranslator {
     const parent = node.parentNode;
     if (!node.isConnected || !(parent instanceof Element || parent instanceof ShadowRoot)) return false;
     if (this.rule?.include && !closestAcross(node, this.rule.include)) return false;
-    return this.segmenter.canScan(parent, explicit) && !this.guard.isInside(node) &&
+    return this.segmenter.canScan(parent, explicit, node) && !this.guard.isInside(node) &&
       renderedSource(node, this.rule, owner => this.segmenter.canScan(owner, explicit));
   }
 
@@ -819,10 +843,13 @@ export class PageTranslator {
       renderedSource(element, this.rule, host => this.segmenter.canScan(host, explicit));
   }
 
-  /** Selection cards and input shortcuts use the very same site and player exclusions. */
-  allowedSelection(nodes: Node[], editor: boolean): boolean {
+  /** A focused input is independent of the built-in article finder. The
+   * user's include selector and all exclusions still apply to its contents. */
+  allowedSelection(nodes: Node[], editor: boolean, input?: InputScope): boolean {
     this.segmenter.beginPass();
-    return nodes.length > 0 && nodes.every(node => editor ? editorSource(node, this.guard, this.rule)
+    const rule = input && !this.settings.include.trim() && this.rule?.include
+      ? { ...this.rule, include: undefined } : this.rule;
+    return nodes.length > 0 && nodes.every(node => editor ? editorSource(node, this.guard, rule, input)
       : node instanceof Text && this.readableSource(node, true));
   }
 
@@ -1013,6 +1040,7 @@ export class PageTranslator {
     document.removeEventListener('focusin', this.onShadowInteraction, true);
     document.removeEventListener('pointerover', this.onShadowInteraction, true);
     this.reveals.stop();
+    this.lateRoots.stop();
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     document.removeEventListener('webkitfullscreenchange', this.onFullscreenChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
@@ -1032,8 +1060,12 @@ export class PageTranslator {
     this.deferred.clear();
     this.toDraw.clear();
     removeStyle(document);
-    for (const root of this.shadowRoots) removeStyle(root);
+    for (const root of this.shadowRoots) {
+      root.removeEventListener('slotchange', this.onSlotChange);
+      removeStyle(root);
+    }
     this.shadowRoots.clear();
+    this.introPairs = new WeakMap();
   }
 
   private *allItems(): Generator<Item> {
@@ -1052,6 +1084,16 @@ export class PageTranslator {
   private scan({ host, deep }: ScanTask): ScanTask[] {
     if (!host.isConnected) return [];
     const { passages, children } = this.segmenter.read(host, deep);
+    // Text edits can turn a row of independent labels into one sentence.
+    // Retire child translations (including pending replies) before drawing it.
+    for (const passage of passages) {
+      if (!passage.glyphRow && !passage.visibleFontPx) continue;
+      for (const node of passage.nodes) {
+        if (node instanceof Element && this.items.has(node)) this.reconcile(node, []);
+      }
+    }
+    const header = passages[0]?.introHeader;
+    if (header && this.settings.range === 'main') this.introPairs.set(header, this.segmenter.introduction(header));
     if (this.lateAreas && passages.length && isCovered(host, this.lateAreas)) {
       // A late menu can appear under a pointer that is already pressing it.
       // Keep the label, child order and click target stable in both modes.
@@ -1059,7 +1101,10 @@ export class PageTranslator {
         // A focusable article is not itself a command. Protect standalone
         // controls without splitting prose around an ordinary inline link.
         if (focusControl(host) || passage.sources.every(({ node, link }) => link || closestAcross(node, ACTION_SELECTOR))) {
-          passage.separateOnly = true;
+          // A cloned link would keep its URL but lose the page's click
+          // handler. Show the title alongside the one original link.
+          if (articleLink(passage)) passage.envelope = null;
+          else passage.separateOnly = true;
         }
       }
     }
@@ -1131,6 +1176,15 @@ export class PageTranslator {
     }
   };
 
+  // A slot can reveal existing nodes without adding them to the light DOM.
+  // Its fallback and its assigned nodes live on opposite sides of the host.
+  private onSlotChange = (event: Event) => {
+    const root = event.currentTarget;
+    if (!this.running || !event.isTrusted || !(root instanceof ShadowRoot) || !root.isConnected) return;
+    this.tracker.redistribute(root);
+    this.scheduleMutations();
+  };
+
   private watchShadowRoot(root: ShadowRoot) {
     if (!this.running || this.shadowRoots.has(root)) return;
     this.shadowRoots.add(root);
@@ -1139,6 +1193,7 @@ export class PageTranslator {
     this.guard.inspect(root);
     injectStyle(root, this.customCss());
     this.tracker.watch(root);
+    root.addEventListener('slotchange', this.onSlotChange);
   }
 
   // ---- dynamic pages ----
@@ -1156,7 +1211,7 @@ export class PageTranslator {
     const merged = new Set<Host>();
     const include = this.active ? this.rule?.include : undefined;
     for (const element of changed) {
-      if (element.getAttribute('aria-hidden') === 'true') closed.add(element);
+      if (element.getAttribute('aria-hidden')?.toLowerCase() === 'true') closed.add(element);
       else arrived.add(element);
       if (element.parentNode && (!include || closestAcross(element.parentNode, include))) touched.add(element.parentNode);
     }
@@ -1180,14 +1235,16 @@ export class PageTranslator {
   private processMutations() {
     if (!this.running || isFullscreen()) return;
     if (this.followNavigation()) return;
-    const { arrived, touched, displaced, detached, editable, ariaChanged, scopeChanged } = this.tracker.take();
+    const { arrived, touched, displaced, detached, editable, ariaChanged, scopeChanged, redistributed } = this.tracker.take();
     // Forget translations whose source left the page.
     if (detached) {
       this.dropWhere((host) => !host.isConnected);
       this.gate?.releaseDetached();
+      this.lateRoots.releaseDetached();
       for (const root of this.shadowRoots) {
         if (root.isConnected) continue;
         // Met again when it comes back.
+        root.removeEventListener('slotchange', this.onSlotChange);
         removeStyle(root);
         this.shadowRoots.delete(root);
       }
@@ -1196,6 +1253,10 @@ export class PageTranslator {
     this.segmenter.beginPass();
     this.refreshGuard();
     this.removeCopies(arrived);
+    if (redistributed.size) {
+      this.dropWhere(host => isCovered(host, redistributed) &&
+        !!this.items.get(host)?.some(item => !this.safePassage(item.passage, item.forced)));
+    }
     if (scopeChanged.size || (detached && arrived.size)) {
       const changed = detached ? arrived : scopeChanged;
       const invalid = (host: Host) => isCovered(host, changed) &&
@@ -1244,6 +1305,15 @@ export class PageTranslator {
         const host = this.segmenter.hostOf(node);
         // With only single paragraphs running, nothing but those is kept up to date.
         if (host && (this.active || this.items.has(host))) shallow.add(host);
+        // Conversely, when a group splits, every new label needs a scan,
+        // even if the site only changed a single Text node.
+        if (host instanceof Element) {
+          for (const row of [host, host.parentElement]) {
+            if (row && this.items.get(row)?.some(({ passage }) => passage.glyphRow || passage.visibleFontPx)) {
+              (this.active ? deep : shallow).add(row);
+            }
+          }
+        }
       };
       for (const element of added) {
         if (!element.isConnected) continue;
@@ -1260,6 +1330,36 @@ export class PageTranslator {
       if (!inPlayer(host) && (this.items.has(host) || this.segmenter.canScan(host))) tasks.push({ host, deep: whole });
     };
     for (const root of deepRoots) add(root, true);
+    // Either part of an introduction can arrive last. Recheck both, without
+    // making unrelated navigation or a sibling account panel scannable.
+    if (this.active && !include && this.settings.range === 'main') {
+      const headers = new Set<Element>();
+      const retired = new Set<Host>();
+      const collect = (node: Node) => {
+        const header = node instanceof Element && node.closest('header');
+        if (header) headers.add(header);
+      };
+      arrived.forEach(collect);
+      touched.forEach(collect);
+      for (const header of headers) {
+        const pair = this.segmenter.introduction(header);
+        const previous = this.introPairs.get(header) ?? [];
+        // A dialog can hide and then reveal the same header nodes. Closing
+        // the background removed their translations, not the pair itself.
+        if (pair.length && !arrived.has(header) && pair.every((part, i) => previous[i] === part)) continue;
+        for (const old of previous) {
+          if (!pair.includes(old) && old.closest('header') === header) retired.add(old);
+        }
+        if (!pair.length) this.introPairs.delete(header);
+        for (const block of pair) if (!deepRoots.has(block)) add(block, true);
+      }
+      // The source may live on a block inside a heading, rather than the
+      // heading itself. Cancel pending work and release all its old outputs.
+      if (retired.size) {
+        this.scanning.remove(({ host }) => isCovered(host, retired));
+        this.dropWhere(host => isCovered(host, retired));
+      }
+    }
     for (const root of shallow) if (!isCovered(root, deepRoots)) add(root, false);
     this.scanning.add(tasks);
     this.scanning.run();

@@ -58,6 +58,15 @@ def group_in_place(env):
     e.check("切换双语复用原文节点，完整显示原文和译文", page.evaluate("""() =>
         sources.every(({el,node,text})=>el.firstChild===node && node.data===text &&
             el.querySelector('pt-translation')?.textContent==='译:'+text.slice(0,12))"""))
+    page.wait_for_timeout(220)
+    e.check("固定高度且同行有空间时，译文在可见范围内，原节点和高度不变", page.evaluate("""()=>{
+        const {el,node,text,h}=sources.find(x=>x.el.id==='height');
+        const t=el.querySelector('pt-translation');
+        if(!t||el.firstChild!==node||node.data!==text||el.offsetHeight!==h)return false;
+        const box=el.getBoundingClientRect(), r=new Range();r.selectNodeContents(t);
+        const a=r.getBoundingClientRect();r.selectNodeContents(node);const b=r.getBoundingClientRect();
+        return a.width>0&&a.height>0&&a.left>=b.right-1&&a.right<=box.right+1&&a.top>=box.top-1&&a.bottom<=box.bottom+1;
+    }"""))
     env.patch(displayMode="translationOnly")
     page.wait_for_function("measure.firstChild.data.includes('译:') && !document.querySelector('pt-translation')", timeout=5000)
     e.check("仅切换模式没有额外请求", requests == len(e.translate_requests(mark)))

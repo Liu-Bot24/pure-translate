@@ -101,11 +101,17 @@ export function createViewportGate(options: {
     }
   }, settings);
   // An element which becomes display:contents has no intersection of its
-  // own. Observe only wrappers we actually skipped, never the entire page.
+  // own. A disclosure can change its state one or two levels up. Keep
+  // the reverse lookup local to hidden wrappers, never rescan the page.
+  const byParent = new Map<Element, Set<Element>>();
+  const parentsOf = new Map<Element, Element[]>();
+  const visibilityAttributes = { attributeFilter: ['class', 'style', 'hidden', 'data-state', 'aria-expanded'] };
   const contents = new MutationObserver(records => {
     const changed = new Set<Element>();
     for (const { target } of records) {
-      if (target instanceof Element && concealed.has(target) && target.isConnected) changed.add(target);
+      if (!(target instanceof Element) || !target.isConnected) continue;
+      if (concealed.has(target)) changed.add(target);
+      for (const child of byParent.get(target) ?? []) if (target.contains(child)) changed.add(child);
     }
     const revealed = [...changed].filter(el => getComputedStyle(el).display === 'contents' && !el.hasAttribute('hidden'));
     for (const el of revealed) drop(el);
@@ -154,6 +160,15 @@ export function createViewportGate(options: {
   function drop(target: Element): void {
     if (waiting.get(target)) observer.unobserve(target);
     waiting.delete(target);
+    const parents = parentsOf.get(target);
+    if (parents) {
+      for (const parent of parents) {
+        const children = byParent.get(parent);
+        children?.delete(target);
+        if (!children?.size) byParent.delete(parent);
+      }
+      parentsOf.delete(target);
+    }
     if (concealed.delete(target) && !concealed.size) contents.disconnect();
     shownOnly.delete(target);
     const home = homes.get(target);
@@ -353,7 +368,19 @@ export function createViewportGate(options: {
     whenShown(element) {
       if (!waiting.has(element)) shownOnly.add(element);
       if (!concealed.has(element) && element.childNodes.length) {
-        contents.observe(element, { attributeFilter: ['class', 'style', 'hidden'] });
+        contents.observe(element, visibilityAttributes);
+        const parents: Element[] = [];
+        for (let at = element.parentElement; at && parents.length < 2; at = at.parentElement) {
+          if (parents.length && (at === document.body || at === document.documentElement)) break;
+          let siblings = byParent.get(at);
+          if (!siblings) {
+            byParent.set(at, (siblings = new Set()));
+            contents.observe(at, visibilityAttributes);
+          }
+          siblings.add(element);
+          parents.push(at);
+        }
+        if (parents.length) parentsOf.set(element, parents);
       }
       concealed.add(element);
       enlist(element);
@@ -364,6 +391,8 @@ export function createViewportGate(options: {
       if (sweeping) endSweeping();
       observer.disconnect();
       contents.disconnect();
+      byParent.clear();
+      parentsOf.clear();
       waiting.clear();
       concealed.clear();
       shownOnly.clear();

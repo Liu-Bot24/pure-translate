@@ -1,6 +1,6 @@
 import { sendChecked } from './dispatch';
 import type { PageTranslator } from './page-translator';
-import { plainField } from './source-policy';
+import { inputScope, plainField, type InputScope } from './source-policy';
 import { selectionFor, textNodesIn } from './selection-range';
 import { t } from '@/lib/i18n';
 import type { TranslateResponse } from '@/lib/messages';
@@ -16,12 +16,16 @@ const CSS = `
 
 const ERROR_TOAST_MS = 4000;
 const IS_MAC = /Mac/i.test(navigator.userAgent);
+const READ_ONLY = '[aria-readonly="true" i],[aria-disabled="true" i]';
+const EDITING_EDGE = 'a[href],img,[contenteditable="false" i]';
+const EMBEDDED = EDITING_EDGE + ',' + READ_ONLY + ',[role="link" i],[role="button" i],button,input,textarea,select,' +
+  'svg,video,audio,canvas,iframe,object,embed,[data-lexical-decorator]';
 
 interface Target {
   element: HTMLElement;
   nodes(): Node[];
   read(): string;
-  write(translation: string): void;
+  write(translation: string, valid: () => boolean): void;
 }
 
 function fieldTarget(field: HTMLInputElement | HTMLTextAreaElement): Target {
@@ -54,13 +58,53 @@ function editableTarget(element: HTMLElement): Target | null {
   range.setEnd(ahead.endContainer, ahead.endOffset);
   selection.removeAllRanges();
   selection.addRange(caret);
+  if (!element.contains(range.commonAncestorContainer)) return null;
+  // Mentions and attachments are editing boundaries even if they have no
+  // text. Limit replacement to the continuous text at the caret.
+  const objects = () => Array.from(element.querySelectorAll(EMBEDDED));
+  let left = false;
+  let right = false;
+  for (const node of objects()) {
+    if (!range.intersectsNode(node)) continue;
+    // A semantic label that still accepts edits is not a safe boundary:
+    // Chromium may merge the inserted text into its neighbouring span.
+    if (node.contains(caret.startContainer) || !node.matches(EDITING_EDGE)) return null;
+    if (caret.comparePoint(node, 0) > 0) {
+      range.setEndBefore(node);
+      right = true;
+      break;
+    }
+    range.setStartAfter(node);
+    left = true;
+  }
+  if (left || right) {
+    const nodes = textNodesIn(range);
+    if (!nodes.length) return null;
+    if (left) range.setStart(nodes[0]!, 0);
+    const last = nodes[nodes.length - 1]!;
+    if (right) range.setEnd(last, last.length);
+  }
   return {
     element,
-    nodes: () => element.contains(range.commonAncestorContainer) ? textNodesIn(range) : [],
+    nodes: () => element.contains(range.commonAncestorContainer) &&
+      !objects().some(node => range.intersectsNode(node)) ? textNodesIn(range) : [],
     read: () => range.toString(),
-    write: (translation) => {
+    write: (translation, valid) => {
       if (!element.contains(range.commonAncestorContainer) || !selection.isCollapsed ||
           !selection.focusNode || !range.isPointInRange(selection.focusNode, selection.focusOffset)) return;
+      // Lexical holds a selection of its own. A bare insertText can be
+      // rolled back before it sees the DOM selection change. Let it apply
+      // the exact replacement range without first moving the user's caret.
+      if (element.matches('[data-lexical-editor="true"]') && typeof StaticRange !== 'undefined') {
+        const { focusNode, focusOffset } = selection;
+        const { startContainer, startOffset, endContainer, endOffset } = range;
+        const before = new InputEvent('beforeinput', {
+          inputType: 'insertText', data: translation, cancelable: true, bubbles: true,
+          targetRanges: [new StaticRange({ startContainer, startOffset, endContainer, endOffset })],
+        });
+        if (!element.dispatchEvent(before) || !valid() || !selection.isCollapsed ||
+            selection.focusNode !== focusNode || selection.focusOffset !== focusOffset) return;
+      }
       selection.removeAllRanges();
       selection.addRange(range);
       document.execCommand('insertText', false, translation);
@@ -71,6 +115,7 @@ function editableTarget(element: HTMLElement): Target | null {
 /** The text field or editable area the caret is in, if what is in it may be rewritten. */
 function focusedEditable(): HTMLElement | null {
   const active = deepActiveElement();
+  if (active?.matches(READ_ONLY)) return null;
   if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && plainField(active))) {
     return active.readOnly || active.disabled ? null : active;
   }
@@ -130,22 +175,24 @@ export class InputTranslator {
     if (shortcutProblem(this.settings.inputShortcut, event.key, IS_MAC)) return;
     const element = focusedEditable();
     // Outside a text field the key is the page's, as if this were not here.
-    if (!element || !this.policy.allowedSelection([element], true)) return;
+    if (!element) return;
+    const scope = inputScope(element);
+    if (!this.policy.allowedSelection([element], true, scope)) return;
     const target = isFullscreen() ? null : targetIn(element);
-    const text = target && this.policy.allowedSelection(target.nodes(), true) ? target.read() : '';
+    const text = target && this.policy.allowedSelection(target.nodes(), true, scope) ? target.read() : '';
     if (!target || !/\p{L}/u.test(text)) return leaveToPage(event);
     // Taken: the page does not act on it as well.
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat || this.busy) return;
-    void this.translate(target, text);
+    void this.translate(target, text, scope);
   };
 
-  private async translate(target: Target, text: string) {
+  private async translate(target: Target, text: string, scope: InputScope) {
     const address = location.href;
     const targetLang = this.settings.inputLang;
     const valid = () => this.listening && this.settings.inputLang === targetLang && location.href === address &&
-      !isFullscreen() && focusedEditable() === target.element && this.policy.allowedSelection(target.nodes(), true) &&
+      !isFullscreen() && focusedEditable() === target.element && this.policy.allowedSelection(target.nodes(), true, scope) &&
       target.read() === text;
     this.busy = true;
     this.showToast(target.element, t('翻译中…'), false);
@@ -167,7 +214,7 @@ export class InputTranslator {
     const translation = joinLines(parts, lines, response.translations);
     // Already in that language: rewriting the very same words would only move the caret and add an undo step.
     if (translation.trim() === source) return;
-    target.write(text.replace(source, () => translation));
+    target.write(text.replace(source, () => translation), valid);
   }
 
   private showToast(anchor: HTMLElement, text: string, isError: boolean) {

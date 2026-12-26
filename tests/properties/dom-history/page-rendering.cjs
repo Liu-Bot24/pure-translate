@@ -26,7 +26,7 @@ function deliverMutations(control, changes) {
   const tasks = [];
   control.tracker.take = () => ({
     touched: new Set(), arrived: new Set(), displaced: new Set(), editable: new Set(),
-    ariaChanged: new Set(), scopeChanged: new Set(), detached: false, ...changes,
+    ariaChanged: new Set(), scopeChanged: new Set(), redistributed: new Set(), detached: false, ...changes,
   });
   control.segmenter = { beginPass() {}, canScan: () => true, startsPassages: () => true, hostOf: () => null };
   control.scanning = { add(batch) { tasks.push(...batch); }, run() {}, remove() {} };
