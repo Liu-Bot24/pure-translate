@@ -39,22 +39,40 @@ export function isFullscreen(): boolean {
   return elsewhereFullscreen || hasFullscreen(document) || readableAround().some(hasFullscreen);
 }
 
-/**
- * The element that really has the keyboard, looked for inside shadow roots. The browser lets an
- * extension see into closed ones as well, where a field or a frame may sit.
- */
+/** The browser permits extensions to resolve focused controls and image
+ * context-menu targets inside components, even when their roots are closed. */
+export function componentRoot(element: HTMLElement): ShadowRoot | null {
+  try {
+    const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?(element: Element): ShadowRoot | null } } }).chrome?.dom;
+    return element.shadowRoot ?? dom?.openOrClosedShadowRoot?.(element) ?? null;
+  } catch {
+    // The old script may be on its last event while the extension reloads.
+    return null;
+  }
+}
+
 export function deepActiveElement(): Element | null {
-  const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?(element: Element): ShadowRoot | null } } }).chrome?.dom;
   let active = document.activeElement;
   for (;;) {
-    const root = active instanceof HTMLElement ? (active.shadowRoot ?? dom?.openOrClosedShadowRoot?.(active) ?? null) : null;
+    const root = active instanceof HTMLElement ? componentRoot(active) : null;
     if (!root?.activeElement) return active;
     active = root.activeElement;
   }
 }
 
+// Some sites hide :not(:defined) while their components load. These rules
+// live inside our own shadow root. Never register names in the page, reveal
+// a hidden document or override the dock's own video/fullscreen gate.
 export const OVERLAY_CSS = `
-:host{all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;}
+:host{all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;visibility:inherit;}
+:host(:not(:defined,[hidden],[inert],[aria-hidden="true" i],
+    [style*="visibility" i],[style*="display" i],[style*="opacity" i],[style*="pointer-events" i],
+    [style*="transform" i],[style*="clip" i],[style*="scale" i],[style*="filter" i])){
+  all:initial!important;position:fixed!important;top:0!important;left:0!important;
+  width:0!important;height:0!important;z-index:2147483647!important;
+  visibility:inherit!important;pointer-events:inherit!important;
+}
+:host([hidden]),:host([inert]),:host([aria-hidden="true" i]),:host-context(:fullscreen){display:none!important;}
 *{box-sizing:border-box;}
 .surface{--bg:#fff;--fg:#191c22;--muted:#5f6673;--line:#edeff2;--hover:#f1f3f6;--accent:#2563eb;--fill:#2563eb;--danger:#c4281c;--shadow:0 0 0 1px rgba(16,24,40,.06),0 8px 28px rgba(16,24,40,.14);color-scheme:light;
   font:14px/1.6 'Segoe UI Variable Text','Segoe UI',system-ui,-apple-system,'PingFang SC','Microsoft YaHei UI','Microsoft YaHei',sans-serif;color:var(--fg);}

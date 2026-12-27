@@ -225,6 +225,9 @@ def inputs_and_menus(env):
       <input id=blocked class=blocked value=HiddenFieldProbe>
       <input id=pass type=password value=PassFieldProbe>
       <input id=zero style="font-size:0" value=InvisibleFieldProbe>
+      <input id=clearink style="color:transparent" value=ClearFieldProbe>
+      <textarea id=clearfill style="-webkit-text-fill-color:transparent">EmptyFillProbe</textarea>
+      <div id=filtered contenteditable=true style="filter:opacity(0)">FullyFilteredProbe</div>
       <textarea id=cut style="position:absolute;clip:rect(0,0,0,0)">ClippedFieldProbe</textarea>
       <div id=part contenteditable=true>DraftStartProbe<span style="font-size:0">HiddenRunProbe</span>DraftEndProbe</div>
       <input id=good value=OrdinaryFieldProbe>
@@ -235,7 +238,8 @@ def inputs_and_menus(env):
       <p>OtherBodyProbe</p></main>"""
     t = env.open("/editing")
     t.wait_for_timeout(280)
-    for key in ["otp", "cc", "masked", "private", "blocked", "pass", "mixed", "zero", "cut", "part"]:
+    for key in ["otp", "cc", "masked", "private", "blocked", "pass", "mixed", "zero", "cut", "part",
+                "clearink", "clearfill", "filtered"]:
         mark = len(calls)
         t.locator("#" + key).focus()
         t.keyboard.press("End")
@@ -550,7 +554,7 @@ def embedded(env):
         e.check("受保护的外层会阻止内嵌页面发送 " + origin, not (seen - allowed), ",".join(sorted(seen - allowed)))
         e.check(
             "受保护的框架不插入重试或等待提示 " + origin,
-            all(frame.locator("pt-translation").count() == 0 for frame in t.frames[2:]),
+            all(frame.locator("pttranslation").count() == 0 for frame in t.frames[2:]),
         )
         t.close()
     e.PAGES["/tree"] = f"""<!doctype html><main>
@@ -695,7 +699,7 @@ def frame_withdrawal(env):
             f"外层在等待期间变成排除区，不写回旧译文 {prefix}",
             frame.evaluate("!writes")
             and frame.locator("p").first.text_content() == label
-            and not frame.locator("pt-translation").count(),
+            and not frame.locator("pttranslation").count(),
         )
         e.check(f"外层撤回后不发后续请求 {prefix}", found(mark) == {label})
         page.close()
@@ -984,13 +988,13 @@ def frame_scope_updates(env):
     e.PAGES["/island-bulletin"] = """<!doctype html><main><p id=pick>IndependentBulletinProbe</p></main>
         <script>window.mounts=0;new MutationObserver(rows=>{
           for(const r of rows) for(const node of r.addedNodes) {
-            if(node.localName==='pt-translation'||node.id==='pure-translate-style')mounts++
+            if(node.localName==='pttranslation'||node.id==='pure-translate-style')mounts++
           }
         }).observe(document.documentElement,{subtree:true,childList:true})</script>"""
     t = env.open("/island-owner", 895, 540)
     t.wait_for_timeout(430)
     child = next(frame for frame in t.frames if frame.url == child_url)
-    labels = child.locator("pt-translation")
+    labels = child.locator("pttranslation")
     mark = len(calls)
     env.set_active(t, True)
     t.wait_for_timeout(840)
@@ -1028,7 +1032,7 @@ def frame_scope_updates(env):
     env.patch(range="all")
     t.wait_for_timeout(830)
     e.check("停止整页翻译后改变范围不会重新启动小网页", "IdleBulletinProbe" not in found(mark) and
-            not child.locator("main p:last-child pt-translation").count())
+            not child.locator("main p:last-child pttranslation").count())
     t.close()
 
 
@@ -1052,7 +1056,7 @@ def selected_lines(env):
         if key == "multi":
             env.set_active(t, True)
             t.wait_for_timeout(900)
-            e.check("选区包含两个已显示的双语段落", t.locator("#group pt-translation").count() == 2)
+            e.check("选区包含两个已显示的双语段落", t.locator("#group pttranslation").count() == 2)
         mark = len(calls)
         t.evaluate("getSelection().selectAllChildren(group)")
         t.keyboard.press("Shift")
@@ -1144,7 +1148,8 @@ def element_combinations(env):
                   'class=excluded', 'class=visually-hidden', 'contenteditable=true', 'role=textbox',
                   'style="display:none"', 'style="visibility:hidden"', 'style="opacity:0"',
                   'style="content-visibility:hidden"', 'style="position:absolute;clip:rect(0,0,0,0)"',
-                  'style="clip-path:inset(50%)"', 'style="font-size:0"']
+                  'style="clip-path:inset(50%)"', 'style="font-size:0"', 'style="color:transparent"',
+                  'style="-webkit-text-fill-color:transparent"', 'style="filter:opacity(0)"']
     parts, late, allowed = [], [], set()
     for i, shape in enumerate(shapes):
         for j, attr in enumerate(attributes):
@@ -1167,7 +1172,7 @@ def element_combinations(env):
         configure(env,smart=True,exclude='.excluded')
         env.patch(displayMode=mode)
         env.message({'type':'clearCache'})
-        page = env.open('/combinations',1160,9500)
+        page = env.open('/combinations',1160,12000)
         mark = len(calls)
         env.set_active(page,True)
         page.wait_for_timeout(1300)
@@ -1185,6 +1190,45 @@ def element_combinations(env):
         page.close()
 
 
+def changing_context(env):
+    provider=dict(env.settings_dict()['providers'][0],concurrency=1,maxItems=1)
+    for idx,block in enumerate((False,True)):
+        configure(env,smart=True,providers=[provider],selectionMode='auto')
+        path='/time-changing-'+str(idx)
+        source='CurrentWord'+str(idx)+'Probe'
+        e.PAGES[path]=f'''<!doctype html><main><p id=busy>Waiting{idx}Probe</p>
+          <p id=selected>{source} <span id=clockText>OldTimeProbe</span></p></main>'''
+        t=env.open(path)
+        mark=len(calls)
+        release.clear()
+        try:
+            pick(t,'#busy')
+            env.command('translate-selection',t)
+            assert wait_for(t,lambda:'Waiting'+str(idx)+'Probe' in found(mark))
+            t.evaluate("getSelection().removeAllRanges()")
+            t.keyboard.press('Escape')
+            pick(t,'#selected')
+            t.keyboard.press('Shift')
+            assert wait_for(t,lambda:t.locator('pt-overlay .card').count()==1)
+            t.wait_for_timeout(770)
+            t.evaluate("clockText.textContent='NewTimeProbe'")
+            if block:
+                t.evaluate("selected.setAttribute('translate','no')")
+            release.set()
+            t.wait_for_timeout(1080)
+            hits=found(mark)
+            if block:
+                e.check('no context retry after the selected text is excluded',
+                        source not in hits and not t.locator('pt-overlay .error').count())
+            else:
+                e.check('a timestamp change can only send the selected word without stale context',
+                        source in hits and not {'OldTimeProbe','NewTimeProbe'}.intersection(hits) and
+                        t.locator('pt-overlay .card .output').all_text_contents()==['测试文本'])
+        finally:
+            release.set()
+            t.close()
+
+
 if __name__ == "__main__":
     with local_browser(Path(e.EXT), Recorder) as env:
         queue_checks(env, 1)
@@ -1197,6 +1241,7 @@ if __name__ == "__main__":
         surrounding(env)
         changed_rules(env)
         late_actions(env)
+        changing_context(env)
         revoke_context(env)
         embedded(env)
         document_controls(env)

@@ -24,7 +24,9 @@ const PROSE = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'dl'
 /** What says by its markup that it is text. Plain boxes of words next to a video stay the player's: controls are made of them. */
 const CAPTION = new Set([...PROSE, 'figcaption']);
 const CONTROLS = 'button, input, select, textarea, progress, meter, svg, canvas, video, [role], [tabindex], [onclick]';
-const CLOCK = /\d:\d\d/;
+// A timestamp or elapsed/total readout is a player cue. An event at
+// "8:00 tonight" in the middle of a sentence is not a control.
+const PLAYER_TIME = /^(?:\d+:)?\d{1,2}:\d\d$|\d:\d\d\s*\/\s*(?:\d+:)?\d{1,2}:\d\d|(?:^|\s)(?:\d+:)?00:\d\d[.!。]?$|(?:^|\s)\d{1,2}:\d\d:\d\d(?:\s|$)/u;
 const SPACED_SENTENCE = /^(?=.{24})\S+(?:\s+\S+){3}/su;
 const UNSPACED_SENTENCE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]{10}/u;
 const UNREAD = new Set([TRANSLATION_TAG, OVERLAY_TAG, 'script', 'style']);
@@ -86,16 +88,46 @@ function hasBriefText(element: Element): boolean {
  */
 function holdsCaption(wrapper: Element, video: Element, size: DOMRect): boolean {
   for (let child = wrapper.firstElementChild; child; child = child.nextElementSibling) {
-    if (!CAPTION.has(child.localName) || child.matches(CONTROLS) || composedContains(child, video)) continue;
+    // A separate text block in a semantic post can also be its caption.
+    // Keep generic player shells, overlays and interactive descendants out.
+    const post = wrapper.matches('article,[role="article" i]') && video.parentElement !== wrapper &&
+      child.matches('div,span') && !child.querySelector('[contenteditable], [aria-controls], a[href="#"]');
+    if ((!CAPTION.has(child.localName) && !post) || child.matches(CONTROLS) || composedContains(child, video)) continue;
     const words = (child.textContent ?? '').trim();
-    if (CLOCK.test(words) || !(SPACED_SENTENCE.test(words) || UNSPACED_SENTENCE.test(words))) continue;
+    if (PLAYER_TIME.test(words) || !(SPACED_SENTENCE.test(words) || UNSPACED_SENTENCE.test(words))) continue;
+    if (post && child.querySelector('a')) {
+      const prose = document.createTreeWalker(child, NodeFilter.SHOW_TEXT, node =>
+        !node.parentElement?.closest('a,script,style,[hidden],[aria-hidden="true"]') &&
+        /\p{L}/u.test((node as Text).data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+      if (!prose.nextNode()) continue;
+    }
     if (child.querySelector(CONTROLS)) continue;
     const rect = child.getBoundingClientRect();
     if (rect.height === 0 || (rect.top < size.bottom - 1 && rect.bottom > size.top + 1)) continue;
     const style = getComputedStyle(child);
-    if ((style.position === 'static' || style.position === 'relative') && style.cursor !== 'pointer') return true;
+    if ((style.position === 'static' || style.position === 'relative') &&
+        (style.cursor !== 'pointer' || (post && getComputedStyle(wrapper).cursor === 'pointer'))) return true;
   }
   return false;
+}
+
+/** A narrow player can occupy a much wider two-part post. A lone
+ * control or overlay directly touching the video belongs to the player.
+ * Do not infer anything from an article merely containing a link. */
+function playerInPost(parent: Element, size: DOMRect): Element | null {
+  const article = parent.parentElement;
+  if (!article?.matches('article,[role="article" i]') || article.childElementCount !== 2 || holdsProse(parent)) return null;
+  const adjacent = parent.previousElementSibling ?? parent.nextElementSibling;
+  if (!adjacent?.matches('div,span') || adjacent.querySelector('p,article')) return null;
+  const rect = adjacent.getBoundingClientRect();
+  if (!rect.height || rect.top > size.bottom + 8 || rect.bottom < size.top - 8 || rect.right <= size.left || rect.left >= size.right) return null;
+  const style = getComputedStyle(adjacent);
+  if (style.position === 'absolute' && rect.bottom > size.top && rect.top < size.bottom) return article;
+  if (rect.height > EXTRA_HEIGHT) return null;
+  const words = (adjacent.textContent ?? '').trim();
+  const action = adjacent.querySelector(':scope > a[href="#"]:only-child, :scope > [aria-controls]:only-child');
+  const clickable = style.cursor === 'pointer' && getComputedStyle(article).cursor !== 'pointer';
+  return clickable || PLAYER_TIME.test(words) || (action && action.textContent?.trim() === words) ? article : null;
 }
 
 /**
@@ -115,7 +147,8 @@ function boxOf(video: Element, overlayHolders?: Map<Element, boolean>): Element 
     }
     // A larger parent is a panel of the video's, unless it is the text the video sits in or has under it.
     const own = box === video && parent && !isPage(parent) && !holdsProse(parent) && !holdsCaption(parent, video, size);
-    return own ? parent : box;
+    if (parent && (own || box === parent)) return playerInPost(parent, size) ?? parent;
+    return box;
   }
   if (!overlayHolders) return null;
   for (const holder of [parent && parentAcross(parent), parent]) {
@@ -125,29 +158,52 @@ function boxOf(video: Element, overlayHolders?: Map<Element, boolean>): Element 
       holds = !isPage(holder) && !holdsProse(holder) && hasBriefText(holder);
       overlayHolders.set(holder, holds);
     }
+    // Before the video has dimensions, test against its wrapper. The same
+    // position, interaction and timestamp checks apply at both stages.
+    if (holds && holder !== parent && parent && holder.matches('article,[role="article" i]') &&
+        !holdsProse(parent) && holdsCaption(holder, video, parent.getBoundingClientRect())) return parent;
     if (holds) return holder;
   }
   return video;
 }
 
 export function createPlayerBoundary(): PlayerBoundary {
-  const players = new WeakSet<Element>();
+  const players = new WeakMap<Element, Set<Element>>();
+  const owners = new WeakMap<Element, Element>();
   const looked = new WeakSet<Element>();
   const listeners = new Set<(boxes: Element[]) => void>();
   const videos = document.getElementsByTagName('video');
 
-  const isPlayer = (element: Element): boolean => players.has(element) || element.matches(KNOWN);
+  function isPlayer(element: Element): boolean {
+    // Feed frameworks reuse an existing box for a later text-only post.
+    // Never keep that box blocked just because it once held a video.
+    const group = players.get(element);
+    if (group) {
+      for (const video of group) {
+        if (!composedContains(element, video)) group.delete(video);
+      }
+      if (group.size) return true;
+      players.delete(element);
+    }
+    return element.matches(KNOWN);
+  }
 
   /** Only after every box is worked out: a listener may write. */
   function announce(found: Element[]): void {
     if (found.length > 0) for (const listener of listeners) listener(found);
   }
 
-  function take(box: Element | null, found: Element[]): void {
-    if (box && !players.has(box)) {
-      players.add(box);
+  function take(video: Element, box: Element | null, found: Element[]): void {
+    if (!box) return;
+    const old = owners.get(video);
+    if (old && old !== box) players.get(old)?.delete(video);
+    owners.set(video, box);
+    let group = players.get(box);
+    if (!group?.size) {
+      players.set(box, (group = new Set()));
       found.push(box);
     }
+    group.add(video);
   }
 
   return {
@@ -161,7 +217,7 @@ export function createPlayerBoundary(): PlayerBoundary {
       const overlayHolders = new Map<Element, boolean>();
       const visit = (video: Element): void => {
         looked.add(video);
-        take(boxOf(video, overlayHolders), found);
+        take(video, boxOf(video, overlayHolders), found);
       };
       if ((root as Partial<Element>).localName === 'video') visit(root as Element);
       // Known player markup needs no search: isPlayer matches it.
@@ -176,7 +232,7 @@ export function createPlayerBoundary(): PlayerBoundary {
       for (const video of videos) {
         if (looked.has(video)) continue;
         looked.add(video);
-        take(boxOf(video), found);
+        take(video, boxOf(video), found);
       }
       announce(found);
     },

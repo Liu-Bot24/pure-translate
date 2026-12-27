@@ -23,6 +23,7 @@ export interface ChangeTracker {
   watch(root: ShadowRoot): void;
   redistribute(root: ShadowRoot): void;
   add(element: Element): void;
+  touch(node: Node): void;
   readonly pending: boolean;
   readonly scopePending: boolean;
   /** Reads what the page did up to this moment, without handing it over. */
@@ -221,6 +222,10 @@ export function createChangeTracker(options: {
       observer.observe(root, watched);
     },
     redistribute,
+    touch(node) {
+      touched.add(node);
+      options.changed();
+    },
     add(element) {
       checkSlots(element);
       // An opening animation may release visibility or display after aria-hidden changed.

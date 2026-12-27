@@ -1,7 +1,7 @@
 """Browser checks for what unit tests cannot see: the extension loaded into a real Chromium.
 
 Usage: python tests/e2e/run_e2e.py [extension dir] [group ...]
-Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal, social-input, header-intro, elements, actions.
+Groups: ui, fullscreen, frames, context, cost, spa, keys, requests, guard, large, usage, language, turned, hold, controls, aria, layout, inplace, layout-guard, rich, ownership, normal, social-input, header-intro, elements, actions, visibility, cross-site, scope, paint.
 No group runs all of them.
 The extension dir defaults to .output/chrome-mv3 (run `pnpm build` first).
 
@@ -25,7 +25,7 @@ EXT = os.path.abspath(ARGS[0]) if ARGS and os.path.isdir(ARGS[0]) else os.path.j
 GROUPS = [a for a in ARGS if not os.path.isdir(a)] or [
     "ui", "fullscreen", "frames", "context", "spa", "cost", "keys", "requests", "guard", "large", "usage",
     "language", "turned", "hold", "controls", "aria", "layout", "inplace", "layout-guard", "rich", "ownership", "normal",
-    "social-input", "header-intro", "elements", "actions",
+    "social-input", "header-intro", "elements", "actions", "visibility", "cross-site", "scope", "paint",
 ]  # cost revisits a page spa wants unread
 
 # Pages a model is asked to read need about 1000 characters that want translating: three
@@ -321,10 +321,10 @@ def check(name, ok, detail=""):
 
 
 def translated(page, selector):
-    return page.evaluate("(s) => !!document.querySelector(s)?.querySelector('pt-translation')", selector)
+    return page.evaluate("(s) => !!document.querySelector(s)?.querySelector('pttranslation')", selector)
 
 
-def count(page, selector="pt-translation"):
+def count(page, selector="pttranslation"):
     return page.evaluate("(s) => document.querySelectorAll(s).length", selector)
 
 
@@ -456,10 +456,10 @@ def group_ui(env):
     popup.click("#toggle")
     page.bring_to_front()
     page.wait_for_timeout(1200)
-    check("点了翻译而模型还在读页面: 看得见的段落马上显示等待标记", count(page, "pt-translation pt-spinner") >= 3,
-          f"等待标记={count(page, 'pt-translation pt-spinner')}")
+    check("点了翻译而模型还在读页面: 看得见的段落马上显示等待标记", count(page, "pttranslation ptspinner") >= 3,
+          f"等待标记={count(page, 'pttranslation ptspinner')}")
     delays["reading"] = 0.0
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')", timeout=20000)
     popup.bring_to_front()
     popup.wait_for_timeout(700)
     check("翻译后: 弹窗的主按钮变成显示原文", popup.inner_text("#toggle").split()[0] == "显示原文", popup.inner_text("#toggle"))
@@ -480,7 +480,7 @@ def group_ui(env):
           f"译文={count(page)}, 仅译文标记={count(page, '[data-pt-only]')}, 翻译中={env.state(page)['active']}")
     if not env.state(page)["active"]:
         env.set_active(page, True)
-        page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3", timeout=20000)
+        page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3", timeout=20000)
     env.patch(displayMode="bilingual")
 
     # Rebuilding the menus (any change to them) must not lose what the page item says.
@@ -499,7 +499,7 @@ def group_ui(env):
 
     # One paragraph translated by itself can be put back without translating the page.
     env.command("translate-selection", other)
-    other.wait_for_function("!!document.querySelector('#p2 pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+    other.wait_for_function("!!document.querySelector('#p2 pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
     check("只翻译选中的一段: 其他段落不动", count(other) == 1, f"译文={count(other)}")
     popup2 = env.popup(other)
     popup2.wait_for_timeout(600)
@@ -508,14 +508,14 @@ def group_ui(env):
     if has_restore:
         popup2.click("#restore")
         other.bring_to_front()
-        other.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=5000)
+        other.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=5000)
         check("点还原: 那一段回到原文", count(other) == 0)
     popup2.close()
     other.close()
 
     page.bring_to_front()
     env.set_active(page, False)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
 
     # Holding the hover key while typing is typing, not asking for a translation.
     env.patch(paragraphKey="Shift")
@@ -532,7 +532,7 @@ def group_ui(env):
     page.keyboard.down("Shift")
     page.wait_for_timeout(700)
     page.keyboard.up("Shift")
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 1", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 1", timeout=10000)
     check("不在输入框里时按住悬停键: 翻译鼠标下的段落", translated(page, "#p1"))
     env.patch(paragraphKey="off")
     popup.close()
@@ -606,26 +606,26 @@ def group_fullscreen(env):
     env.settings()
     page = env.open("/read")
     env.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')", timeout=20000)
     # The title is taken once it has stood for a moment.
     page.wait_for_function("document.title.startsWith('译:')", timeout=10000)
-    page.evaluate("document.querySelectorAll('pt-translation').forEach((el) => { el.__kept = true; })")
+    page.evaluate("document.querySelectorAll('pttranslation').forEach((el) => { el.__kept = true; })")
     page.click("#fs")
     page.wait_for_function("!!document.fullscreenElement", timeout=5000)
 
     env.patch(targetLang="ja")  # anything that decides the translation restarts it
     page.wait_for_timeout(1500)
-    kept = page.evaluate("[...document.querySelectorAll('pt-translation')].filter((el) => el.__kept).length")
+    kept = page.evaluate("[...document.querySelectorAll('pttranslation')].filter((el) => el.__kept).length")
     check("全屏期间改了设置: 页面上的译文原样不动", kept >= 3 and page.evaluate("!!document.querySelector('#pure-translate-style')"), f"原样保留的译文={kept}")
     env.set_active(page, False)
     page.wait_for_timeout(1500)
-    kept = page.evaluate("[...document.querySelectorAll('pt-translation')].filter((el) => el.__kept).length")
+    kept = page.evaluate("[...document.querySelectorAll('pttranslation')].filter((el) => el.__kept).length")
     check("全屏期间关闭翻译: 页面上的译文原样不动", kept >= 3, f"原样保留的译文={kept}")
     check("全屏期间关闭翻译: 标题不被改写", page.title().startswith("译:"), page.title())
     check("全屏期间关闭翻译: 状态已是关闭", env.state(page)["active"] is False)
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement", timeout=5000)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
     check("退出全屏后: 译文移除, 标题还原", count(page) == 0 and page.title() == "Reading page", page.title())
     env.patch(targetLang="zh-CN")
 
@@ -651,7 +651,7 @@ def group_fullscreen(env):
     check("全屏期间按 Alt+`: 输入框内容不被替换, 也没打出字符", value == "全屏的时候不要改我的字", value)
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement", timeout=5000)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3", timeout=20000)
     check("退出全屏后: 全屏时要的翻译补上", count(page) >= 3)
     value = backquote("不在全屏的时候照常替换")
     check("按 Alt+`: 输入框内容换成译文, 没打出反引号", value.startswith("译:") and "`" not in value, value)
@@ -752,24 +752,24 @@ def group_fullscreen(env):
     env.patch(inputLang="en")
     page.bring_to_front()
     env.set_active(page, False)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
 
     # Several requests made during fullscreen are carried out as one on the way out.
     tab_id = env.tab(page)["id"]
     page.evaluate("document.activeElement.blur()")  # the field still had the keyboard
     select(page, "#p1")
     env.command("translate-selection", page)
-    page.wait_for_function("!!document.querySelector('#p1 pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("!!document.querySelector('#p1 pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
     page.click("#fs")
     page.wait_for_function("!!document.fullscreenElement", timeout=5000)
     env.message({"type": "restoreTab", "tabId": tab_id})
     env.set_active(page, True)
     page.evaluate("""() => { window.__removed = 0;
-        new MutationObserver((records) => records.forEach((r) => r.removedNodes.forEach((n) => { if (n.localName === 'pt-translation') window.__removed++; })))
+        new MutationObserver((records) => records.forEach((r) => r.removedNodes.forEach((n) => { if (n.localName === 'pttranslation') window.__removed++; })))
             .observe(document.body, { childList: true, subtree: true }); }""")
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement", timeout=5000)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')", timeout=20000)
     page.wait_for_timeout(2500)
     removed = page.evaluate("window.__removed")
     check("全屏中先还原再开启: 退出后还原一次、开启一次, 不反复启停", removed == 1 and count(page) >= 3, f"被移除的译文节点={removed}, 译文={count(page)}")
@@ -787,7 +787,7 @@ def group_fullscreen(env):
     if env.state(page)["active"]:
         env.set_active(page, False)
     env.set_active(page, False)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
     page.close()
 
 
@@ -806,9 +806,9 @@ def group_frames(env):
     check("准备: 焦点在内层 frame, 外层仍留着选区",
           page.evaluate("document.hasFocus() && document.activeElement.id === 'inner' && !getSelection().isCollapsed") and frame.evaluate("document.hasFocus()"))
     env.command("translate-selection", page)
-    frame.wait_for_function("!!document.querySelector('#inner-text pt-translation')", timeout=20000)
+    frame.wait_for_function("!!document.querySelector('#inner-text pttranslation')", timeout=20000)
     page.wait_for_timeout(1500)
-    check("在内层 frame 里按快捷键: 内层选中的段落被翻译", inner.locator("#inner-text pt-translation").count() == 1)
+    check("在内层 frame 里按快捷键: 内层选中的段落被翻译", inner.locator("#inner-text pttranslation").count() == 1)
     check("在内层 frame 里按快捷键: 外层留着的选区不跟着翻译", not translated(page, "#top-text"), f"外层译文={count(page)}")
 
     # A translation that exists only inside a frame is still one the tab's entries know of.
@@ -823,8 +823,8 @@ def group_frames(env):
     if has_restore:
         popup.click("#restore")
         page.bring_to_front()
-        frame.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=5000)
-        check("点还原: frame 里那一段回到原文", frame.evaluate("document.querySelectorAll('pt-translation').length") == 0)
+        frame.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=5000)
+        check("点还原: frame 里那一段回到原文", frame.evaluate("document.querySelectorAll('pttranslation').length") == 0)
     popup.close()
 
     # A frame cannot see that the page around it went fullscreen; it has to be told.
@@ -834,14 +834,14 @@ def group_frames(env):
     page.wait_for_timeout(500)
     env.set_active(page, True)
     page.wait_for_timeout(2000)
-    untouched = frame.evaluate("document.querySelectorAll('pt-translation').length === 0 && !document.querySelector('#pure-translate-style')")
+    untouched = frame.evaluate("document.querySelectorAll('pttranslation').length === 0 && !document.querySelector('#pure-translate-style')")
     check("外层容器全屏时开启翻译: 里面的 frame 也什么都不加", untouched,
-          f"frame 里译文={frame.evaluate('document.querySelectorAll(`pt-translation`).length')}")
+          f"frame 里译文={frame.evaluate('document.querySelectorAll(`pttranslation`).length')}")
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement", timeout=5000)
-    frame.wait_for_function("!!document.querySelector('#inner-text pt-translation')", timeout=20000)
-    page.wait_for_function("!!document.querySelector('#top-text pt-translation')", timeout=20000)
-    check("退出全屏后: 外层和 frame 都补上翻译", translated(page, "#top-text") and frame.evaluate("!!document.querySelector('#inner-text pt-translation')"))
+    frame.wait_for_function("!!document.querySelector('#inner-text pttranslation')", timeout=20000)
+    page.wait_for_function("!!document.querySelector('#top-text pttranslation')", timeout=20000)
+    check("退出全屏后: 外层和 frame 都补上翻译", translated(page, "#top-text") and frame.evaluate("!!document.querySelector('#inner-text pttranslation')"))
     env.set_active(page, False)
     page.close()
 
@@ -852,18 +852,18 @@ def group_context(env):
     page = env.open("/feed")
     mark = len(requests_log)
     env.set_active(page, True)
-    page.wait_for_function("!!document.querySelector('#a1 pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("!!document.querySelector('#a1 pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
 
     def request_for(snippet):
         return next((r for r in translate_requests(mark) if any(snippet in t for t in r["texts"])), None)
 
     page.evaluate("document.getElementById('b1').scrollIntoView()")
-    page.wait_for_function("!!document.querySelector('#b1 pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("!!document.querySelector('#b1 pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
     first = request_for("Bakers in the old quarter")
     check("另一条帖子的第一段: 不把上一条不相干的帖子当前文", bool(first) and "harbour pilot" not in first["system"],
           "带了上一条帖子" if first and "harbour pilot" in first["system"] else "")
     page.evaluate("document.getElementById('b2').scrollIntoView()")
-    page.wait_for_function("!!document.querySelector('#b2 pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("!!document.querySelector('#b2 pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
     second = request_for("The loaves then rest")
     check("同一条帖子的下一段: 前文是它前面那一段", bool(second) and "Bakers in the old quarter" in second["system"] and "harbour pilot" not in second["system"])
     env.set_active(page, False)
@@ -874,7 +874,7 @@ def group_cost(env):
     print("== 花钱的请求只在真正要用的时候才发")
     env.settings()
     readings = lambda since: [r for r in requests_log[since:] if r["type"] == "reading"]
-    done = "document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')"
+    done = "document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')"
 
     mark = len(requests_log)
     page = env.open("/cost")
@@ -922,7 +922,7 @@ def group_cost(env):
 
     mark = len(requests_log)
     env.set_active(page, False)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
     env.set_active(page, True)
     page.wait_for_function(done, timeout=20000)
     page.wait_for_timeout(800)
@@ -939,7 +939,7 @@ def group_cost(env):
 
     spa = env.open("/spa/a")
     env.set_active(spa, True)
-    spa.wait_for_function("document.querySelectorAll('pt-translation').length >= 3", timeout=20000)
+    spa.wait_for_function("document.querySelectorAll('pttranslation').length >= 3", timeout=20000)
     spa.wait_for_timeout(1500)
     mark = len(requests_log)
     spa.click("#goc")
@@ -970,7 +970,7 @@ def group_cost(env):
     # What the cache answered before the page was read is looked at again once its terms are known.
     alone = env.open("/bank")
     env.set_active(alone, True)
-    alone.wait_for_function("!!document.querySelector('#bank pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+    alone.wait_for_function("!!document.querySelector('#bank pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
     env.set_active(alone, False)
     alone.close()
     mark = len(requests_log)
@@ -997,7 +997,7 @@ def group_cost(env):
     env.settings(alwaysSites=["127.0.0.1"], rules=[{"id": "n", "name": "n", "enabled": True, "matches": ["127.0.0.1/spa/b"], "action": "never",
                                                     "overrides": {}, "include": "", "exclude": "", "css": "", "hideFloating": False}])
     auto = env.open("/spa/a")
-    auto.wait_for_function("document.querySelectorAll('pt-translation').length >= 3", timeout=20000)
+    auto.wait_for_function("document.querySelectorAll('pttranslation').length >= 3", timeout=20000)
     auto.click("#go")
     auto.wait_for_function("location.pathname === '/spa/b'")
     auto.wait_for_timeout(3000)
@@ -1033,7 +1033,7 @@ def group_keys(env):
         mark = len(requests_log)
         page = on.open(path)
         on.set_active(page, True)
-        page.wait_for_function("!!document.querySelector('pt-translation') && !document.querySelector('pt-spinner')", timeout=20000)
+        page.wait_for_function("!!document.querySelector('pttranslation') && !document.querySelector('ptspinner')", timeout=20000)
         on.set_active(page, False)
         page.close()
         sent = requests_log[mark:]
@@ -1090,7 +1090,7 @@ def group_requests(env):
     check("翻译刚开就关掉: 页面上没有留下等待标记", count(page) == 0, f"译文={count(page)}")
 
     env.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 5 && !document.querySelector('pt-spinner')", timeout=30000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 5 && !document.querySelector('ptspinner')", timeout=30000)
     page.wait_for_timeout(1500)  # the title waits a moment
     spent = len(requests_log[mark:])
     popup = env.popup(page)
@@ -1103,13 +1103,13 @@ def group_requests(env):
     check("在弹窗里点显示原文: 花费那一行还在", after.startswith(f"本页请求 {spent} 次"), repr(after))
     popup.close()
     page.bring_to_front()
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
 
     page.bring_to_front()
     page.reload()
     mark = len(requests_log)
     env.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 5 && !document.querySelector('pt-spinner')", timeout=30000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 5 && !document.querySelector('ptspinner')", timeout=30000)
     page.wait_for_timeout(1500)
     popup = env.popup(page)
     popup.wait_for_timeout(700)
@@ -1128,17 +1128,17 @@ def group_spa(env):
     page = env.open("/spa/a")
     mark0 = len(requests_log)
     env.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3", timeout=20000)
     page.wait_for_function("document.title.startsWith('译:')", timeout=10000)
     check("A 页: 读了一次页面, 读到的是 A", [r["kind"] for r in requests_log[mark0:] if r["type"] == "reading"] == ["ASTRO"])
-    check("A 页: 译文样式是默认的", page.evaluate("document.querySelector('pt-translation').getAttribute('data-pt-style')") == "plain")
+    check("A 页: 译文样式是默认的", page.evaluate("document.querySelector('pttranslation').getAttribute('data-pt-style')") == "plain")
     mark = len(requests_log)
 
     page.click("#go")  # another page, without a load
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && location.pathname === '/spa/b'", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && location.pathname === '/spa/b'", timeout=20000)
     page.wait_for_timeout(3500)
     page.evaluate("window.addLate()")
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 4", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 4", timeout=20000)
     page.wait_for_timeout(500)
     after = requests_log[mark:]
     b_requests = [r for r in after if r["type"] == "translate" and any("recipe" in t or "rice" in t or "Season" in t or "Cooking" in t for t in r["texts"])]
@@ -1150,11 +1150,11 @@ def group_spa(env):
     check("B 页: 稍后出现的段落带的是 B 页的摘要", bool(late) and "SUMMARY-COOK" in late[0]["system"])
     check("B 页: 换页后的第一批段落也等到读完 B 页才送出", bool(b_requests) and all("SUMMARY-COOK" in r["system"] for r in b_requests if "Cooking page" not in r["texts"]),
           f"没带摘要的请求数={sum('SUMMARY-COOK' not in r['system'] for r in b_requests if 'Cooking page' not in r['texts'])}/{len(b_requests)}")
-    check("B 页: 用上了 B 页的网站规则(卡片样式)", page.evaluate("document.querySelector('#main pt-translation').getAttribute('data-pt-style')") == "card",
-          page.evaluate("document.querySelector('#main pt-translation').getAttribute('data-pt-style')"))
+    check("B 页: 用上了 B 页的网站规则(卡片样式)", page.evaluate("document.querySelector('#main pttranslation').getAttribute('data-pt-style')") == "card",
+          page.evaluate("document.querySelector('#main pttranslation').getAttribute('data-pt-style')"))
     check("B 页: 标题换成了 B 页标题的译文", page.title().startswith("译:Cooking"), page.title())
     env.set_active(page, False)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
     check("关闭翻译: 标题回到 B 页自己的标题", page.title() == "Cooking page", page.title())
     page.close()  # tabs are found by address; an old one at the same address would be picked
 
@@ -1192,20 +1192,20 @@ def group_guard(env):
     check("隐藏视频挂在页面根部: 正文照样翻译", translated(page, "#body-text"))
     check("隐藏视频在长文章里: 文章正文照样翻译", translated(page, "#article-text"))
     in_shadow = lambda sel: page.evaluate(
-        "(s) => document.getElementById('shadow-host').shadowRoot.querySelector(s).querySelectorAll('pt-translation').length", sel)
+        "(s) => document.getElementById('shadow-host').shadowRoot.querySelector(s).querySelectorAll('pttranslation').length", sel)
     check("播放器整个在 Shadow DOM 里: 它的控件文字不翻译", in_shadow(".shell") == 0, f"播放器内译文数={in_shadow('.shell')}")
     check("同一个 Shadow DOM 里播放器外面的段落: 照样翻译", in_shadow("#shadow-prose") == 1)
     check("看得见的播放器: 里面的文字不翻译", not translated(page, "#overlay") and
-          page.evaluate("document.querySelector('#player').querySelectorAll('pt-translation').length") == 0)
+          page.evaluate("document.querySelector('#player').querySelectorAll('pttranslation').length") == 0)
     before = translated(page, "#card-text")
     page.evaluate("window.showLate()")
     page.wait_for_timeout(3000)
     check("短卡片里的视频排好版后: 卡片文字补上翻译", translated(page, "#card-text"), f"排版前是否已翻译={before}")
     check("短卡片里的视频排好版后: 视频容器里没有译文",
-          page.evaluate("document.querySelector('#short-card .holder').querySelectorAll('pt-translation').length") == 0)
+          page.evaluate("document.querySelector('#short-card .holder').querySelectorAll('pttranslation').length") == 0)
     check("视频直接放在长正文里: 正文照样翻译", translated(page, "#post-text"))
 
-    inside = lambda sel: page.evaluate("(s) => document.querySelector(s).querySelectorAll('pt-translation').length", sel)
+    inside = lambda sel: page.evaluate("(s) => document.querySelector(s).querySelectorAll('pttranslation').length", sel)
     check("带字幕面板的播放器(视频未排版): 字幕面板不翻译", inside("#cplayer") == 0)
     page.evaluate("window.showCaptioned()")
     page.wait_for_timeout(2500)
@@ -1226,15 +1226,15 @@ def group_guard(env):
     page.evaluate("window.addParagraph('during-fs')")
     page.wait_for_timeout(2500)
     check("全屏期间: 仍在全屏, 全屏元素里没有译文",
-          page.evaluate("document.fullscreenElement?.id === 'player' && document.fullscreenElement.querySelectorAll('pt-translation').length === 0"))
+          page.evaluate("document.fullscreenElement?.id === 'player' && document.fullscreenElement.querySelectorAll('pttranslation').length === 0"))
     check("全屏期间: 页面上没有新增任何译文", count(page) == before_count)
     page.evaluate("document.exitFullscreen()")
     page.wait_for_function("!document.fullscreenElement", timeout=5000)
     page.wait_for_timeout(2500)
     check("退出全屏后: 全屏期间出现的段落补上翻译", translated(page, "#during-fs"))
-    check("退出全屏后: 播放器里仍然没有译文", page.evaluate("document.querySelector('#player').querySelectorAll('pt-translation').length") == 0)
+    check("退出全屏后: 播放器里仍然没有译文", page.evaluate("document.querySelector('#player').querySelectorAll('pttranslation').length") == 0)
     env.set_active(page, False)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 0", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 0", timeout=10000)
     page.close()
 
 
@@ -1261,15 +1261,15 @@ def group_usage(env):
     page = env.open("/usage")
     mark = len(requests_log)
     env.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')", timeout=20000)
     page.wait_for_timeout(1500)  # the title waits a moment
     sent = requests_log[mark:]
-    page.evaluate("document.querySelectorAll('pt-translation').forEach((el) => { el.__kept = true; })")
+    page.evaluate("document.querySelectorAll('pttranslation').forEach((el) => { el.__kept = true; })")
     env.options.evaluate("""async () => { const { settings } = await chrome.storage.local.get('settings');
         settings.providers = settings.providers.map((p) => p.id === 'mock' ? { ...p, models: p.models.map((m) => ({ ...m, outputPrice: 5 })) } : p);
         await chrome.storage.local.set({ settings }); }""")
     page.wait_for_timeout(1500)
-    kept = page.evaluate("[...document.querySelectorAll('pt-translation')].filter((el) => el.__kept).length")
+    kept = page.evaluate("[...document.querySelectorAll('pttranslation')].filter((el) => el.__kept).length")
     check("改模型单价: 页面上已有的译文原样留着, 没有重新翻译", kept >= 3 and len(requests_log) - mark == len(sent), f"留下的译文={kept}")
     env.set_active(page, False)
 
@@ -1289,7 +1289,7 @@ def group_usage(env):
     page.reload()
     mark = len(requests_log)
     env.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')", timeout=20000)
     page.wait_for_timeout(1500)
     env.set_active(page, False)
     stats = usage_page(env)
@@ -1467,7 +1467,7 @@ def group_hold(env):
     page.keyboard.down("Shift")
     page.wait_for_timeout(1600)
     page.keyboard.up("Shift")
-    page.wait_for_function("document.querySelectorAll('pt-translation').length === 1", timeout=10000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length === 1", timeout=10000)
     check("悬停键时长 1.2 秒: 按住 1.6 秒翻译", translated(page, "#h3"))
     env.patch(paragraphKey="off")
     page.close()
@@ -1543,7 +1543,7 @@ def group_language(env):
     english.watch_menus()
     page = english.open("/read")
     english.set_active(page, True)
-    page.wait_for_function("document.querySelectorAll('pt-translation').length >= 3 && !document.querySelector('pt-spinner')", timeout=20000)
+    page.wait_for_function("document.querySelectorAll('pttranslation').length >= 3 && !document.querySelector('ptspinner')", timeout=20000)
     page.wait_for_timeout(1500)
     title = lambda item: (english.menu(f"pure-translate-{item}") or {}).get("title")
     check("英文: 右键菜单写的是英文", title("toggle") == "Show original", str(title("toggle")))
@@ -1616,7 +1616,7 @@ def group_language(env):
             for width in (761, 1000, 1080, 1280, 1320, 1440, 1600, 1920, 2560, 3400):
                 settings_page.set_viewport_size({"width": width, "height": 900})
                 settings_page.wait_for_timeout(60)
-                if settings_page.evaluate("""() => [...document.querySelectorAll('.style-tile pt-translation')].some((el) => {
+                if settings_page.evaluate("""() => [...document.querySelectorAll('.style-tile pttranslation')].some((el) => {
                         const range = document.createRange(); range.selectNodeContents(el);
                         const rects = [...range.getClientRects()].filter((r) => r.width > 1);
                         return Math.max(...rects.map((r) => r.top)) >= Math.min(...rects.map((r) => r.bottom)) - 3; })"""):
@@ -1655,7 +1655,7 @@ def group_turned(env):
     # Turned over an odd number of times between the translation and the page: shown upside down or mirrored.
     upside_down = """() => {
       const title = document.querySelector('#title');
-      const outputs = [...document.querySelectorAll('pt-translation')];
+      const outputs = [...document.querySelectorAll('pttranslation')];
       if (title.firstChild.data?.startsWith('译:')) outputs.push(title);
       return outputs.map((el) => {
         let turns = 0;
@@ -1676,7 +1676,7 @@ def group_turned(env):
         title = [flipped for parent, flipped in shown if parent == "title"]
         check(f"翻转的元素({mode}): 谷歌结果标题的译文正着显示", title == [False], shown)
         check(f"翻转的元素({mode}): 只是挪了位置的行内块仍和句子一起翻译",
-              page.evaluate("() => !document.querySelector('#moved pt-translation') && !document.querySelector('#moved').textContent.includes('译:') && document.querySelector('#mixed').textContent.includes('译:')"))
+              page.evaluate("() => !document.querySelector('#moved pttranslation') && !document.querySelector('#moved').textContent.includes('译:') && document.querySelector('#mixed').textContent.includes('译:')"))
         page.close()
 
 
@@ -1684,7 +1684,9 @@ def launch(playwright, profile, base, model, language="zh-CN"):
     """A browser with the extension loaded, on the given profile, and its settings page open."""
     context = playwright.chromium.launch_persistent_context(
         profile, channel="chromium", headless=True,
-        args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}", f"--lang={language}"])
+        args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}", f"--lang={language}",
+              "--no-proxy-server", "--disable-sync", "--disable-background-networking",
+              "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"])
     worker = context.service_workers[0] if context.service_workers else context.wait_for_event("serviceworker")
     options = context.new_page()
     options.goto(f"chrome-extension://{worker.url.split('/')[2]}/options.html")
@@ -1698,6 +1700,10 @@ def main():
     sys.modules.setdefault("run_e2e", sys.modules[__name__])
     from controls_review import group_controls_review
     from action_targets import group_action_targets
+    from visibility import group_visibility
+    from cross_site import group_cross_site
+    from scope_regressions import group_scope
+    from paint_protection import group_paint
     from aria_review import group_aria_review
     from layout_review import group_layout_review
     from in_place import group_in_place
@@ -1714,6 +1720,10 @@ def main():
                "spa": group_spa, "hold": group_hold, "keys": group_keys, "requests": group_requests, "guard": group_guard, "large": group_large, "usage": group_usage, "language": group_language, "turned": group_turned}
     runners["controls"] = group_controls_review
     runners["actions"] = group_action_targets
+    runners["visibility"] = group_visibility
+    runners["cross-site"] = group_cross_site
+    runners["scope"] = group_scope
+    runners["paint"] = group_paint
     runners["aria"] = group_aria_review
     runners["layout"] = group_layout_review
     runners["inplace"] = group_in_place

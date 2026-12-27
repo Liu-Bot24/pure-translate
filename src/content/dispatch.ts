@@ -1,13 +1,13 @@
 import { browser } from 'wxt/browser';
 import { CancelledError } from '@/lib/providers/types';
-import type { BackgroundRequest, PrepareContextResponse, TranslateResponse } from '@/lib/messages';
+import type { BackgroundRequest, ImageResponse, PrepareContextResponse, TranslateResponse } from '@/lib/messages';
 
 type Request<K> = Extract<BackgroundRequest, { type: K }>;
 type Check = () => boolean;
 
 // Only an opaque request id crosses back into this document. The DOM and
 // the right to read it stay here, including while a retry waits its turn.
-const pending = new Map<string, { check: Check; explicit: boolean }>();
+const pending = new Map<string, { check: Check; explicit: boolean; page: boolean }>();
 let sequence = 0;
 const epoch = Date.now().toString(36);
 
@@ -26,12 +26,12 @@ function framePath(): number[] | null {
   return path;
 }
 
-export async function frameAllowed(explicit = false): Promise<boolean> {
+export async function frameAllowed(explicit = false, page = false): Promise<boolean> {
   if (!window.top || window === window.top) return true;
   try {
     const path = framePath();
     if (!path?.length) return false;
-    const answer = await browser.runtime.sendMessage({ type: 'frameScope', path, explicit } satisfies BackgroundRequest);
+    const answer = await browser.runtime.sendMessage({ type: 'frameScope', path, explicit, page } satisfies BackgroundRequest);
     return answer === true && framePath()?.join('.') === path.join('.');
   } catch {
     return false;
@@ -57,13 +57,14 @@ export async function frameAllowsRequest(id: string): Promise<boolean | undefine
   // retire other translations, including an earlier explicit selection.
   const request = pending.get(id);
   if (!request) return undefined;
-  const allowed = await frameAllowed(request.explicit);
+  const allowed = await frameAllowed(request.explicit, request.page);
   return pending.get(id) === request ? allowed : undefined;
 }
 
-export function sendChecked(message: Request<'translate'>, check: Check, selectedParagraph?: boolean): Promise<TranslateResponse>;
+export function sendChecked(message: Request<'translate'>, check: Check, userRequested?: boolean): Promise<TranslateResponse>;
 export function sendChecked(message: Request<'prepareContext'>, check: Check): Promise<PrepareContextResponse>;
-export async function sendChecked(message: Request<'translate' | 'prepareContext'>, check: Check, selectedParagraph = false) {
+export function sendChecked(message: Request<'translateImage'>, check: Check): Promise<ImageResponse>;
+export async function sendChecked(message: Request<'translate' | 'prepareContext' | 'translateImage'>, check: Check, userRequested = false) {
   const embedded = window.top && window !== window.top;
   const blocked = () => message.type === 'prepareContext'
     ? { status: 'off' as const }
@@ -71,19 +72,25 @@ export async function sendChecked(message: Request<'translate' | 'prepareContext
   // Only a direct request without surrounding material may cross a
   // navigation preference. Reuse that scope for queueing, retries and replies.
   let explicit = false;
-  if (embedded && !await frameAllowed()) {
-    if (message.type !== 'translate' || (message.scene === 'page' && !selectedParagraph) ||
+  // Whole-page work also needs the top page to still be translating.
+  // An independent selection, image, input or pointed paragraph does not.
+  const page = !userRequested && (message.type === 'prepareContext' ||
+    (message.type === 'translate' && message.scene === 'page'));
+  if (embedded && !await frameAllowed(false, page)) {
+    if (message.type === 'prepareContext' || (message.type === 'translate' && message.scene !== 'input' && !userRequested) ||
         !await frameAllowed(true)) return blocked();
     explicit = true;
-    message = { ...message, around: undefined, before: undefined, contextKey: undefined, title: undefined };
+    if (message.type === 'translate') {
+      message = { ...message, around: undefined, before: undefined, contextKey: undefined, title: undefined };
+    }
   }
   const id = epoch + '-' + ++sequence;
-  pending.set(id, { check, explicit });
+  pending.set(id, { check, explicit, page });
   try {
     const answer = await browser.runtime.sendMessage({ ...message, permit: id });
     // The final in-flight reply may have no following request to detect that
     // the embedding page withdrew permission while the provider was working.
-    return embedded && !await frameAllowed(explicit) ? blocked() : answer;
+    return embedded && !await frameAllowed(explicit, page) ? blocked() : answer;
   } finally {
     pending.delete(id);
   }

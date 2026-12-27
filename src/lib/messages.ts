@@ -29,7 +29,7 @@ export type BackgroundRequest =
       recheck?: boolean;
     }
   /** The text in an image: src is its address, or the image itself as a data: address. */
-  | { type: 'translateImage'; src: string; targetLang?: string; engine?: string; job?: string }
+  | { type: 'translateImage'; src: string; targetLang?: string; engine?: string; job?: string; permit?: string }
   /** Without read, only what is already known of the page is reported and no model is called. */
   | { type: 'prepareContext'; permit?: string; sample: PageSample; read: boolean; job?: string }
   /** The answers to this frame's requests of that job are not wanted: what has not been sent is not sent. */
@@ -37,7 +37,7 @@ export type BackgroundRequest =
   /** From the top frame, as soon as a page has loaded in the tab. */
   | { type: 'pageOpened' }
   | { type: 'frameInit' }
-  | { type: 'frameScope'; path: number[]; explicit: boolean }
+  | { type: 'frameScope'; path: number[]; explicit: boolean; page: boolean }
   | { type: 'frameScopeChanged' }
   /** From the top frame: something in the tab went fullscreen or left it. Its frames are told. */
   | { type: 'fullscreenChanged'; on: boolean }
@@ -77,7 +77,7 @@ export type TranslateResponse = {
   /** These translations are for this display only, not for the page cache. */
   temporary?: boolean[];
 } | { ok: false; error: string; frameBlocked?: boolean };
-export type ImageResponse = { ok: true; text: string } | { ok: false; error: string };
+export type ImageResponse = { ok: true; text: string } | { ok: false; error: string; frameBlocked?: boolean };
 export type TestResponse = ({ ok: true } & EngineTestResult) | { ok: false; error: string };
 export type ModelsResponse = { ok: true; models: string[] } | { ok: false; error: string };
 export type CacheStatsResponse = CacheStats;
@@ -153,11 +153,11 @@ export interface TabState extends PageState {
 /** Background -> content script */
 export type ContentRequest =
   | { type: 'checkDispatch'; id: string; topUrl?: string }
-  | { type: 'checkChild'; path: number[]; topUrl?: string; explicit: boolean }
-  | { type: 'frameScopeChanged' }
+  | { type: 'checkChild'; path: number[]; topUrl?: string; explicit: boolean; page: boolean }
+  | { type: 'frameScopeChanged'; topUrl?: string }
   /** withLanguage: the page's language is worked out first, if it is not known yet. */
   | { type: 'getState'; withLanguage?: boolean }
-  | { type: 'setState'; active: boolean }
+  | { type: 'setState'; active: boolean; framesOnly?: boolean }
   /** Back to the page as it was, single translated paragraphs included. */
   | { type: 'restore' }
   /** To frames: whether something elsewhere in the tab is fullscreen. */

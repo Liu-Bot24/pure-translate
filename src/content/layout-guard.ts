@@ -94,6 +94,22 @@ export function measureLayout(output: Output, cache: ClipCache, beside = false):
   return { host, width: rect.width, height: rect.height, clip };
 }
 
+/** Text beyond a feed's inner scrollport can be reached by scrolling.
+ * Do not waive clipping if the outer panel cuts off the scrollport itself. */
+function reachable(host: Element, frame: Element, box: DOMRect, margin: number, axis: 'x' | 'y'): boolean {
+  for (let el: Element | null = host; el && el !== frame; el = el.assignedSlot ?? parentAcross(el)) {
+    const horizontal = axis === 'x';
+    const client = horizontal ? el.clientWidth : el.clientHeight;
+    if (!client || (horizontal ? el.scrollWidth : el.scrollHeight) <= client) continue;
+    const style = getComputedStyle(el);
+    if (!/^(auto|scroll)$/.test(horizontal ? style.overflowX : style.overflowY)) continue;
+    const r = el.getBoundingClientRect();
+    if (horizontal ? r.left >= box.left - margin && r.right <= box.right + margin
+                   : r.top >= box.top - margin && r.bottom <= box.bottom + margin) return true;
+  }
+  return false;
+}
+
 function fails(output: Output, before: Baseline): boolean {
   const { host, width, height, clip } = before;
   const rect = host.getBoundingClientRect();
@@ -136,13 +152,11 @@ function fails(output: Output, before: Baseline): boolean {
       const margin = Math.max(2, font * .15);
       if (x && (!beside || element === host || element === host.parentElement) &&
           (text.left < box.left - margin || text.right > box.right + margin) &&
-          (!beside || newOverflow(output, range, text, box, margin))) return true;
+          (beside ? newOverflow(output, range, text, box, margin) : !reachable(host, element, box, margin, 'x'))) return true;
       if (y && (text.top < box.top - margin || text.bottom > box.bottom + margin)) {
         // The text may be below a scrollport's fold but still reachable.
         // The outer frame must expose the entire scrollport for this to hold.
-        if (beside && element !== host && /^(?:auto|scroll)$/.test(style.overflowY) &&
-            host.scrollHeight > host.clientHeight && host.clientHeight > 0 &&
-            rect.top >= box.top - margin && rect.bottom <= box.bottom + margin) continue;
+        if (reachable(host, element, box, margin, 'y')) continue;
         return true;
       }
     }

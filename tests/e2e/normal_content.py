@@ -81,7 +81,7 @@ def balances(env):
     e.check('关闭后网页最新数据优先，主动合并空格不被回写',t.evaluate("""()=>
        amount.innerText==='Balance $20' && sentence.innerText==='Delete guest' &&
        gap.textContent===claim && clean.textContent==='Merged title ' &&
-       !document.querySelector('[data-pt-render],pt-translation')"""))
+       !document.querySelector('[data-pt-render],pttranslation')"""))
     t.close()
 
 
@@ -172,14 +172,14 @@ def dynamic(env):
     e.check('隐藏或编辑中的文字不发送',not set(sent(mark)).intersection(['Reveal after','Local draft']))
     t.evaluate("""()=>{n.removeAttribute('role');block.classList.add('notranslate'); fade.style.opacity='1'}""")
     t.wait_for_timeout(1100)
-    e.check('按钮恢复行内后只留下一个完整句子译文',t.evaluate("""()=>roleTest.querySelectorAll("pt-translation").length===1 &&
-        !n.querySelector("pt-translation") && roleTest.querySelector("pt-translation").textContent==='现在阅读详情'"""))
+    e.check('按钮恢复行内后只留下一个完整句子译文',t.evaluate("""()=>roleTest.querySelectorAll("pttranslation").length===1 &&
+        !n.querySelector("pttranslation") && roleTest.querySelector("pttranslation").textContent==='现在阅读详情'"""))
     e.check('网页首次加入禁译类时回退原文',t.evaluate("op.textContent==='Clear form'"))
     e.check('真正显示后补译',t.evaluate("fade.textContent.includes('显示后')"))
     t.evaluate("""()=>{n.setAttribute('role','button');block.classList.remove('notranslate')}""")
     t.wait_for_timeout(940)
-    e.check('恢复按钮后各个译文只出现一次',t.evaluate("""()=> roleTest.querySelectorAll('pt-translation').length===3 &&
-        n.querySelectorAll('pt-translation').length===1 && op.textContent.includes('清除表单')"""))
+    e.check('恢复按钮后各个译文只出现一次',t.evaluate("""()=> roleTest.querySelectorAll('pttranslation').length===3 &&
+        n.querySelectorAll('pttranslation').length===1 && op.textContent.includes('清除表单')"""))
     t.evaluate("""()=>{restricted.setAttribute('translate','no');restricted.append(op);op.firstChild.data='Private replacement'}""")
     t.wait_for_timeout(900)
     e.check('已连接节点移入禁译区后不发送新文字、不残留旧译文',

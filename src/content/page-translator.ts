@@ -14,7 +14,7 @@ import { changedFigures, hasOwnScript, sameText, scriptVerdict } from '@/lib/tex
 import { createChangeTracker, topmost } from './change-tracker';
 import { TRANSLATION_TAG, type Host, type Passage, type SourceText } from './model';
 import { readPageText } from './page-text';
-import { composedContains, createPlayerBoundary, parentAcross, type PlayerBoundary } from './player-boundary';
+import { composedContains, createPlayerBoundary, parentAcross, renderedIn, type PlayerBoundary } from './player-boundary';
 import { createPresenter, type Output, type View } from './presenter';
 import { RENDER } from './in-place-styles';
 import { createLateRootWatch, createRevealWatch } from './reveal-watch';
@@ -39,13 +39,15 @@ interface Item {
   /** Source is gone or changed; nothing may render this item any more. */
   dead: boolean;
   reinserts: number;
+  copies?: MutationObserver;
+  maskedCopy?: boolean;
   /** Explicitly requested by the user: always translate and always show the result. */
   forced?: boolean;
   previewed?: boolean;
   markerMismatch?: boolean;
   /** Sent without the page being read: too little needed a model so far for a reading to pay off. */
   direct?: boolean;
-  /** Retry an invalidated batch once, with only the surviving sources. */
+  /** Send just this text, without a page reading, title or neighbours. */
   isolated?: boolean;
 }
 
@@ -216,6 +218,9 @@ export class PageTranslator {
   private settings: EffectiveSettings;
   private generation = 0;
   private rule: SiteRule | undefined;
+  // A deliberate point outside a built-in post filter is about this exact
+  // passage. A later rescan must not inherit that permission for new text.
+  private readonly pointed = new Set<Passage>();
   private readonly presenter = createPresenter(() => ({
     language: getLanguage(this.settings.targetLang),
     style: this.settings.displayStyle,
@@ -240,8 +245,8 @@ export class PageTranslator {
     readText: (node) => this.presenter.readText(node),
     ownsTranslation: element => !!this.presenter.outputOf(element),
     hidden: (el) => this.gate?.whenShown(el),
-    invisible: (el, waitForFont) => {
-      if (this.running) this.reveals.watch(el, waitForFont);
+    invisible: (el, waitForText) => {
+      if (this.running) this.reveals.watch(el, waitForText);
     },
     shadow: (root) => this.watchShadowRoot(root),
     revealedWrapper: (host) => !!this.lateAreas?.has(host),
@@ -433,6 +438,11 @@ export class PageTranslator {
     this.onFullscreenChange();
   }
 
+  /** The requested state, including a stop held until fullscreen ends. */
+  get pageRequested(): boolean {
+    return this.heldActive ?? (this.heldRestore ? false : this.active);
+  }
+
   get state(): PageState {
     let total = 0;
     let done = 0;
@@ -451,8 +461,7 @@ export class PageTranslator {
     }
     return {
       ...IDLE_PAGE_STATE,
-      // What was asked for, even while it waits for fullscreen to end.
-      active: this.heldActive ?? (this.heldRestore ? false : this.active),
+      active: this.pageRequested,
       total,
       done,
       failed,
@@ -534,7 +543,7 @@ export class PageTranslator {
         defaultModel,
         models.map(({ inputPrice: _input, cachedPrice: _cached, outputPrice: _output, ...model }) => model),
       ]),
-      settings.range, settings.minChars, settings.include, settings.exclude, settings.skipLangs,
+      settings.range, settings.minChars, settings.include, settings.exclude, settings.skipLangs, settings.noCache,
     ]);
   }
 
@@ -813,18 +822,19 @@ export class PageTranslator {
 
   /** An explicit request may cross the navigation preference. Nothing
    * overrides a site exclusion, disabled translation or a protected field. */
-  private readableSource(node: Text, explicit = false): boolean {
+  private readableSource(node: Text, explicit = false, manualSelection = false): boolean {
     if (!explicit && this.automatic() && documentOptedOut()) return false;
     const parent = node.parentNode;
     if (!node.isConnected || !(parent instanceof Element || parent instanceof ShadowRoot)) return false;
-    if (this.rule?.include && !closestAcross(node, this.rule.include)) return false;
+    if (this.rule?.include && (!manualSelection || this.settings.include.trim()) &&
+        !closestAcross(node, this.rule.include)) return false;
     return this.segmenter.canScan(parent, explicit, node) && !this.guard.isInside(node) &&
       renderedSource(node, this.rule, owner => this.segmenter.canScan(owner, explicit));
   }
 
-  private safePassage(passage: Passage, explicit = false): boolean {
+  private safePassage(passage: Passage, explicit = false, pointed = explicit && this.pointed.has(passage)): boolean {
     return passage.sources.every(({ node, parent, value }) => node.parentNode === parent &&
-      this.presenter.readText(node) === value && this.readableSource(node, explicit));
+      this.presenter.readText(node) === value && this.readableSource(node, explicit, pointed));
   }
 
   /** Validate the iframe element and the part of this page that owns it.
@@ -836,7 +846,7 @@ export class PageTranslator {
     if (!element || !visible(element, this.rule) || this.guard.isInside(element)) return false;
     // A matching selector inside a child cannot grant access to a frame
     // outside the region chosen in its parent.
-    if (this.rule?.include && !closestAcross(element, this.rule.include)) return false;
+    if (this.rule?.include && (!explicit || this.settings.include.trim()) && !closestAcross(element, this.rule.include)) return false;
     const owner = element.parentNode;
     this.segmenter.beginPass();
     return (owner instanceof Element || owner instanceof ShadowRoot) && this.segmenter.canScan(owner, explicit) &&
@@ -845,12 +855,33 @@ export class PageTranslator {
 
   /** A focused input is independent of the built-in article finder. The
    * user's include selector and all exclusions still apply to its contents. */
-  allowedSelection(nodes: Node[], editor: boolean, input?: InputScope): boolean {
+  // A deliberate selection can target text outside a built-in post filter.
+  // Never use that exception for auto-selection, surrounding text or user rules.
+  allowedSelection(nodes: Node[], editor: boolean, input?: InputScope, manual = false): boolean {
     this.segmenter.beginPass();
     const rule = input && !this.settings.include.trim() && this.rule?.include
       ? { ...this.rule, include: undefined } : this.rule;
     return nodes.length > 0 && nodes.every(node => editor ? editorSource(node, this.guard, rule, input)
-      : node instanceof Text && this.readableSource(node, true));
+      : node instanceof Text && this.readableSource(node, true, manual));
+  }
+
+  /** The native image command is deliberate. Article-only detection
+   * should not restrict it, but a user's filters and protected DOM still do. */
+  allowsImage(image: HTMLElement | null, scope?: InputScope, area?: HTMLAreaElement): boolean {
+    // Native commands without a DOM target cannot prove that an include
+    // or exclusion selector was respected. Never grant them an exception.
+    if (!image) return !documentOptedOut() && !this.settings.include.trim() && !this.rule?.exclude;
+    if (!image.isConnected || isEditable(image) || closestAcross(image, '[role="textbox" i],[contenteditable]:not([contenteditable="false" i])')) return false;
+    const rule = !this.settings.include.trim() && this.rule?.include ? { ...this.rule, include: undefined } : this.rule;
+    if (area) {
+      // Map hotspots need not have a CSS box. Check the map's own
+      // protected ancestry as well as that of the actual picture.
+      const map = area.closest('map');
+      if (!map?.name || !(image instanceof HTMLImageElement) || image.useMap !== '#' + map.name ||
+          image.getRootNode() !== map.getRootNode() || area.matches('[hidden],[inert],[aria-hidden="true" i],[translate="no" i],.notranslate') ||
+          (rule?.exclude && area.matches(rule.exclude)) || !editorSource(map, this.guard, rule)) return false;
+    }
+    return editorSource(image, this.guard, rule, scope);
   }
 
   private checkedLanguage = new WeakMap<Text, SourceText>();
@@ -1078,12 +1109,52 @@ export class PageTranslator {
     const output: Output = this.presenter.open(passage, () => this.retry(item));
     const item: Item = { passage, output, state: 'pending', target: null, dead: false, reinserts: 0 };
     this.itemByOutput.set(output, item);
+    this.watchCopies(item);
     return item;
+  }
+
+  /** Copies lose IDs and projection. A mask may be controlled by a
+   * component or an ancestor outside the paragraph. Watch those paths
+   * only for the lifetime of the local placeholder. */
+  private watchCopies(item: Item) {
+    item.copies?.disconnect();
+    item.maskedCopy = false;
+    const { host, parts } = item.passage;
+    for (const part of parts.values()) {
+      if (!part.copyNodes) continue;
+      item.copies ??= new MutationObserver(records => {
+        if (item.dead || !records.some(r => !r.attributeName?.startsWith('data-pt-'))) return;
+        this.tracker.touch(item.passage.host);
+        // The page rescan is debounced. Withdraw a revoked copy before
+        // the next paint or popup read, including a reply still in flight.
+        if (item.maskedCopy || item.state === 'pending' || isFullscreen()) return;
+        this.segmenter.beginPass();
+        if (this.segmenter.copiesVisible(item.passage)) return;
+        item.maskedCopy = true;
+        if (this.preview?.items.includes(item)) this.clearPreview();
+        if (item.output.element || item.output.separate) this.render(item);
+      });
+      item.copies.observe(part.element, { attributes: true, subtree: true });
+      for (const root of part.copyRoots ?? []) {
+        item.copies.observe(root, { attributes: true, subtree: true, childList: true });
+      }
+      for (let at = renderedIn(part.element); at; at = renderedIn(at)) {
+        item.copies.observe(at, host.contains(at) ? { attributes: true }
+          : { attributeFilter: ['class', 'style', 'id', 'hidden', 'aria-hidden', 'open', 'inert'] });
+      }
+    }
   }
 
   private scan({ host, deep }: ScanTask): ScanTask[] {
     if (!host.isConnected) return [];
-    const { passages, children } = this.segmenter.read(host, deep);
+    let copied: Set<Element> | undefined;
+    for (const item of this.items.get(host) ?? []) {
+      if (item.state !== 'done' || item.dead) continue;
+      for (const part of item.passage.parts.values()) {
+        if (part.copyNodes) (copied ??= new Set()).add(part.element);
+      }
+    }
+    const { passages, children } = this.segmenter.read(host, deep, copied);
     // Text edits can turn a row of independent labels into one sentence.
     // Retire child translations (including pending replies) before drawing it.
     for (const passage of passages) {
@@ -1114,6 +1185,8 @@ export class PageTranslator {
 
   private reconcile(host: Host, passages: Passage[]) {
     const items = this.items.get(host) ?? [];
+    const pointOnly = this.rule?.include && items.some(item => this.pointed.has(item.passage)) &&
+      !closestAcross(host, this.rule.include);
     const carriedOn = continued(host, items, passages);
     const gone = new Set(items);
     const next: Item[] = [];
@@ -1123,8 +1196,19 @@ export class PageTranslator {
       // identities even if the replacement nodes look identical to the old ones.
       const remap = !!known && known.passage.payload !== passage.payload;
       if (known && !remap) {
+        // Preserve an explicit hover across unrelated mutations, but
+        // never carry it to another text node even if its words match.
+        const previous = known.passage;
+        if (this.pointed.delete(previous)) {
+          const same = passage.sources.length === previous.sources.length &&
+            passage.sources.every((run, i) => run.node === previous.sources[i]!.node &&
+              run.parent === previous.sources[i]!.parent && run.value === previous.sources[i]!.value);
+          if (same) this.pointed.add(passage);
+          else if (pointOnly) continue;
+        }
         gone.delete(known);
         known.passage = passage;
+        this.watchCopies(known);
         known.output.rebind(known.passage);
         // Also one held back while it stood in a player or an editor, or while its nodes were being moved.
         if (known.output.shown || (known.state !== 'pending' && known.state !== 'skipped')) this.render(known);
@@ -1134,7 +1218,7 @@ export class PageTranslator {
           this.track(known);
         }
         next.push(known);
-      } else if (this.active || remap) {
+      } else if (!pointOnly && (this.active || remap)) {
         // With only single paragraphs running, a rescan must not pick up their neighbours.
         const item = this.newItem(passage);
         next.push(item);
@@ -1287,6 +1371,16 @@ export class PageTranslator {
     const shallow = new Set<Host>();
     const include = this.active ? this.rule?.include : undefined;
     if (include) {
+      // Post filters skip the area a user pointed at outside the feed.
+      // Reconcile only its existing paragraphs, never scan its neighbours.
+      for (const { host } of this.pointed) {
+        for (const node of touched) {
+          if (host.contains(node)) {
+            shallow.add(host);
+            break;
+          }
+        }
+      }
       for (const node of new Set<Node>([...touched, ...added])) {
         if (!node.isConnected) continue;
         const scope = closestAcross(node, include);
@@ -1464,13 +1558,21 @@ export class PageTranslator {
     if (isFullscreen()) return;
     const node = this.nodeAt(x, y);
     if (!node) return;
-    const targets = this.locateParagraphs([node]);
+    const pointed = toggle && node instanceof Text && !!this.rule?.include &&
+      !this.settings.include.trim() && !closestAcross(node, this.rule.include);
+    if (pointed) {
+      // caretPositionFromPoint can return the nearest word even over empty space.
+      const ink = document.createRange();
+      ink.selectNodeContents(node);
+      if (!Array.from(ink.getClientRects()).some(r => x >= r.left && x < r.right && y >= r.top && y < r.bottom)) return;
+    }
+    const targets = this.locateParagraphs([node], pointed);
     if (targets.length === 0) return;
     if (targets.every(isShown)) {
       if (toggle) for (const { item } of targets) this.hideParagraph(item!);
     } else if (toggle) {
       // Asked for outright: translated whatever it is.
-      this.showParagraphs(targets);
+      this.showParagraphs(targets, pointed);
     } else {
       void this.showForeign(targets);
     }
@@ -1532,7 +1634,7 @@ export class PageTranslator {
     });
   }
 
-  private locateParagraphs(nodes: Node[]): ParagraphTarget[] {
+  private locateParagraphs(nodes: Node[], pointed = false): ParagraphTarget[] {
     this.refreshGuard();
     this.segmenter.beginPass();
     const inPlayer = this.guard.batch();
@@ -1547,7 +1649,7 @@ export class PageTranslator {
         if (item) found.set(item, { host: item.passage.host, passage: item.passage, item });
         continue;
       }
-      if (inPlayer(node) || (node instanceof Text && !this.readableSource(node, true))) continue;
+      if (inPlayer(node) || (node instanceof Text && !this.readableSource(node, true, pointed))) continue;
       const host = this.segmenter.hostOf(node);
       if (!host) continue;
       let passages = read.get(host);
@@ -1556,7 +1658,8 @@ export class PageTranslator {
         read.set(host, passages);
       }
       const passage = passages.find((p) => p.nodes.some((n) => n === node || n.contains(node))) ?? (passages.length === 1 ? passages[0] : undefined);
-      if (!passage || !this.safePassage(passage, true)) continue;
+      if (!passage || (pointed && !passage.sources.some(source => source.node === node)) ||
+          !this.safePassage(passage, true, pointed)) continue;
       const item = this.itemOf(host, passage);
       found.set(item ?? passage, { host, passage, item });
     }
@@ -1568,7 +1671,7 @@ export class PageTranslator {
     return continued(host, this.items.get(host) ?? [], [passage]).get(passage);
   }
 
-  private showParagraphs(targets: ParagraphTarget[]) {
+  private showParagraphs(targets: ParagraphTarget[], pointed = false) {
     this.run();
     const items: Item[] = [];
     for (const { host, passage, item: known } of targets) {
@@ -1583,6 +1686,10 @@ export class PageTranslator {
         this.items.set(host, [...(this.items.get(host) ?? []), item]);
       }
       this.untrack(item);
+      if (pointed) {
+        this.pointed.add(item.passage);
+        item.isolated = item.direct = true;
+      }
       item.forced = true;
       items.push(item);
       if (item.state === 'done' || item.state === 'queued' || item.state === 'loading') {
@@ -1599,6 +1706,7 @@ export class PageTranslator {
     if (this.preview?.items.includes(item)) this.clearPreview();
     item.state = 'skipped';
     item.forced = false;
+    this.pointed.delete(item.passage);
     if (!this.active) {
       const { host } = item.passage;
       const rest = (this.items.get(host) ?? []).filter((other) => other !== item);
@@ -1615,7 +1723,8 @@ export class PageTranslator {
     const element = deepElementFromPoint(x, y);
     if (!element) return null;
     // A caret lands on the exact text run, which matters in containers with several of them.
-    const caret = document.caretPositionFromPoint?.(x, y)?.offsetNode;
+    const root = element.getRootNode();
+    const caret = document.caretPositionFromPoint?.(x, y, root instanceof ShadowRoot ? { shadowRoots: [root] } : undefined)?.offsetNode;
     return caret && element.contains(caret) ? caret : element;
   }
 
@@ -1710,9 +1819,9 @@ export class PageTranslator {
       if (verdict === 'unknown') unknown.push(language.split('-')[0]!);
     }
     if (unknown.length === 0) return false;
-    const labelled = host?.closest('[lang]');
+    const labelled = host && closestAcross(host, '[lang]');
     // Per-element lang attributes (as on X posts) are reliable; a page-wide one often is not.
-    if (labelled && labelled !== document.documentElement) {
+    if (labelled && labelled !== document.documentElement && labelled !== document.body) {
       return unknown.includes(labelled.getAttribute('lang')?.split('-')[0]?.toLowerCase() ?? '');
     }
     if (text.length < MIN_DETECT_CHARS) return false;
@@ -2138,6 +2247,7 @@ export class PageTranslator {
   }
 
   private viewOf(item: Item): View | null {
+    if (item.maskedCopy) return null;
     switch (item.state) {
       case 'queued':
       case 'loading':
@@ -2156,6 +2266,8 @@ export class PageTranslator {
     for (const item of items) {
       if (this.preview?.items.includes(item)) this.clearPreview();
       item.dead = true;
+      this.pointed.delete(item.passage);
+      item.copies?.disconnect();
       this.untrack(item);
       this.deferred.delete(item);
       this.selected.delete(item);

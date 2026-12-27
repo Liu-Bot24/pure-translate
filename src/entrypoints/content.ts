@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { defineContentScript } from '#imports';
+import { pageAddress } from '@/lib/context-service';
 import { allowedToSend, childAt, frameAllowed, frameAllowsRequest } from '@/content/dispatch';
 import { FloatingButton } from '@/content/floating-button';
 import { InputTranslator } from '@/content/input-translate';
@@ -62,6 +63,7 @@ export default defineContentScript({
     const frame = isTop ? undefined : ((await send({ type: 'frameInit' })) as FrameInit | undefined);
     let pageUrl = frame?.url || location.href;
     let stored = await loadSettings();
+    if (ctx.isInvalid) return;
     const settings = resolveSettings(stored, pageUrl);
 
     // Where the players are on this page: one record for everything that writes to it.
@@ -83,6 +85,9 @@ export default defineContentScript({
       settings,
       isTop,
       (state) => {
+        // restore() also reports state during teardown. Querying focus
+        // through chrome.dom then would throw before the old UI is removed.
+        if (ctx.isInvalid) return;
         floating?.setState(state);
         if (isTop) void send({ type: 'stateChanged', state });
         // A translation may have appeared under a selection that itself did not change.
@@ -95,13 +100,7 @@ export default defineContentScript({
         // under other rules. A frame also rechecks the tab address before dispatch.
         if (!isTop) return;
         pageUrl = location.href;
-        applySettings();
-        // Switched on by the rules of the page left behind, not by the user: where the new
-        // page's rules say never, it ends. Done after the engine has finished taking the swap in.
-        if (autoStarted && resolveSettings(stored, pageUrl).autoAction === 'never') {
-          autoStarted = false;
-          setTimeout(() => translator.setActive(false), 0);
-        }
+        applyNavigation(resolveSettings(stored, pageUrl));
       },
       guard,
       () => autoStarted || !isTop,
@@ -110,6 +109,13 @@ export default defineContentScript({
     if (!isTop) live.countSeparate = () => translator.state.separate;
     live.readingEntries = () => translator.readingEntries();
     live.locateReading = (id) => translator.locateReading(id);
+    // Idle subframes have no periodic watchdog. A stale content script
+    // must tear itself down before its first user interaction, not consume
+    // a shortcut or mount a dead card after an update or disable.
+    const checkRuntime = () => { void ctx.isInvalid; };
+    for (const type of ['mousedown', 'mouseup', 'keydown', 'keyup', 'contextmenu']) {
+      window.addEventListener(type, checkRuntime, { capture: true, passive: true, signal: ctx.signal });
+    }
     const selection = new SelectionTranslator(settings, guard, translator);
     const input = new InputTranslator(settings, translator);
     const hotkey = new ParagraphHotkey(settings, translator);
@@ -142,11 +148,11 @@ export default defineContentScript({
     const onSelectionChange = () => {
       clearTimeout(selectionTimer);
       selectionTimer = window.setTimeout(() => {
-        if (ownsFocus()) reportSelection(false);
+        if (ctx.isValid && ownsFocus()) reportSelection(false);
       }, SELECTION_SETTLE_MS);
     };
     const onFocus = () => {
-      if (ownsFocus()) reportSelection(true);
+      if (ctx.isValid && ownsFocus()) reportSelection(true);
     };
     // Only while the menu has the item and something on the page may show a translation is
     // there anything to say about a selection; otherwise its every change goes unheard.
@@ -184,6 +190,7 @@ export default defineContentScript({
         return;
       }
       selection.closeAll();
+      input.cancel();
       // The word that it ended may get lost; asking now and then beats staying frozen for good.
       fullscreenCheck = window.setInterval(() => void askFullscreen(), FULLSCREEN_RECHECK_MS);
     };
@@ -192,8 +199,8 @@ export default defineContentScript({
       const word = fullscreenWord;
       const now = (await send({ type: 'frameInit' })) as FrameInit | undefined;
       // No answer is not a no; and anything heard since the question was asked is newer than its answer.
-      if (!now || word !== fullscreenWord || now.fullscreen === isFullscreenElsewhere()) return;
-      followFullscreen(now.fullscreen);
+      if (now && word === fullscreenWord && now.fullscreen !== isFullscreenElsewhere()) followFullscreen(now.fullscreen);
+      return now;
     };
     if (frame?.fullscreen) followFullscreen(true);
 
@@ -213,12 +220,38 @@ export default defineContentScript({
       pageUrl = address;
       applySettings();
     };
+    function applyNavigation(current: ReturnType<typeof resolveSettings>) {
+      // Withdraw automatic permission before any settings change or child
+      // rescan can start work on the new route. Leave manual sessions alone.
+      if (autoStarted && current.autoAction === 'never') {
+        autoStarted = false;
+        translator.setActive(false);
+      }
+      applySettings(current);
+      if (window.length) void send({ type: 'frameScopeChanged' });
+    }
     const onIdleNavigation = () => {
-      if (!translator.translating) refreshAddress(location.href);
+      if (!ctx.isValid || pageUrl === location.href) return;
+      if (!translator.translating) {
+        refreshAddress(location.href);
+        if (window.length) void send({ type: 'frameScopeChanged' });
+        return;
+      }
+      // A section jump need not restart reading a page, but it can enter
+      // an excluded route. The reading cache deliberately ignores anchors.
+      if (pageAddress(pageUrl) !== pageAddress(location.href)) return;
+      const previous = resolveSettings(stored, pageUrl);
+      pageUrl = location.href;
+      const current = resolveSettings(stored, pageUrl);
+      if (previous.rule === current.rule) return;
+      applyNavigation(current);
     };
     const navigation = isTop ? (window as unknown as { navigation?: EventTarget }).navigation : undefined;
     navigation?.addEventListener('navigatesuccess', onIdleNavigation);
-    if (isTop) window.addEventListener('popstate', onIdleNavigation);
+    if (isTop) {
+      window.addEventListener('popstate', onIdleNavigation);
+      window.addEventListener('hashchange', onIdleNavigation);
+    }
 
     // Check the embedder before scanning or mounting even a waiting mark.
     // A later stop wins over an outstanding parent response.
@@ -228,7 +261,7 @@ export default defineContentScript({
       frameRequested = true;
       const run = ++frameRun;
       if (isTinyFrame() || documentOptedOut()) return;
-      const allowed = await frameAllowed();
+      const allowed = await frameAllowed(false, true);
       if (run === frameRun && ctx.isValid) translator.setActive(allowed);
     };
 
@@ -246,6 +279,13 @@ export default defineContentScript({
         case 'checkChild': {
           const child = childAt(message.path);
           if (!child) return false;
+          // This is also consulted just before queued calls and retries.
+          // A frame may still be waiting for the top page's stop message.
+          if (isTop && message.page && (!translator.pageRequested ||
+              (autoStarted && resolveSettings(stored, location.href).autoAction === 'never'))) {
+            sendResponse(false);
+            return false;
+          }
           refreshAddress(isTop ? location.href : message.topUrl);
           sendResponse(ctx.isValid && translator.allowsFrame(child, message.explicit));
           return false;
@@ -253,7 +293,19 @@ export default defineContentScript({
         case 'frameScopeChanged':
           // The parent may receive storage changes after a cross-site child.
           // Never reactivate a tab that the user has since stopped.
-          if (!isTop && frameRequested) void startFrame();
+          if (!isTop) {
+            // An allowed frame may contain newly excluded text even
+            // without another request to refresh its local policy.
+            if (message.topUrl && message.topUrl !== pageUrl) {
+              if (resolveSettings(stored, pageUrl).rule !== resolveSettings(stored, message.topUrl).rule) {
+                translator.setActive(false);
+                selection.closeAll();
+                input.cancel();
+              }
+              refreshAddress(message.topUrl);
+            }
+            if (frameRequested) void startFrame();
+          }
           return false;
         case 'checkDispatch':
           if (!isTop) {
@@ -279,13 +331,14 @@ export default defineContentScript({
           sendResponse(translator.state);
           return false;
         case 'setState':
+          if (isTop && message.framesOnly) return false;
           if (!isTop && message.active) {
             void startFrame();
             return false;
           }
           frameRequested = false;
           frameRun++;
-          // A change asked for from outside is the user's; the echo of our own state is not one.
+          // A change asked for from outside is the user's.
           if (message.active !== translator.state.active) autoStarted = false;
           translator.setActive(message.active);
           sendResponse(true);
@@ -316,8 +369,12 @@ export default defineContentScript({
       }
     };
     browser.runtime.onMessage.addListener(listener);
-    // Something may have gone fullscreen between the first question and this script starting to listen.
-    if (!isTop) void askFullscreen();
+    // The first frameInit can predate the top script. A start broadcast
+    // during setup would then be lost. Reuse the post-listener check, but
+    // never override a newer start, restore or stop received here.
+    if (!isTop) void askFullscreen().then(now => {
+      if (ctx.isValid && !frameRun && now?.active) void startFrame();
+    });
     const stopWatchingSettings = onSettingsChanged((next) => {
       const checkFrames = frameRequested || (isTop && translator.active && window.length > 0);
       const prev = checkFrames ? resolveSettings(stored, pageUrl) : undefined;
@@ -349,7 +406,10 @@ export default defineContentScript({
     ctx.onInvalidated(() => {
       clearInterval(watchdog);
       navigation?.removeEventListener('navigatesuccess', onIdleNavigation);
-      if (isTop) window.removeEventListener('popstate', onIdleNavigation);
+      if (isTop) {
+        window.removeEventListener('popstate', onIdleNavigation);
+        window.removeEventListener('hashchange', onIdleNavigation);
+      }
       // The page comes first: extension APIs may already be gone at this point.
       clearTimeout(selectionTimer);
       selectionWatched = false;
@@ -381,7 +441,8 @@ export default defineContentScript({
       // The page's language is only worked out where a rule depends on it; the popup asks for it otherwise.
       const language = settings.autoAction === 'language' && settings.autoLangs.length > 0 ? await knowLanguage() : '';
       // Telling the page's language took a moment; a translation the user started meanwhile stays theirs.
-      if (startsByItself(settings, language) && !translator.state.active && !documentOptedOut()) {
+      if (ctx.isValid && startsByItself(settings, language) && !translator.state.active && !documentOptedOut() &&
+          resolveSettings(stored, location.href).autoAction !== 'never') {
         autoStarted = true;
         translator.setActive(true);
       }

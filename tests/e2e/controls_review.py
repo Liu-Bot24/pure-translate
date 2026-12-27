@@ -56,31 +56,31 @@ def group_controls_review(env):
     initial = page.evaluate(sizes)
     mark = len(run_e2e.requests_log)
     env.set_active(page, True)
-    page.wait_for_function("""() => document.querySelector('#anchor pt-translation')?.textContent
-        && !document.querySelector('pt-spinner')""", timeout=8000)
+    page.wait_for_function("""() => document.querySelector('#anchor pttranslation')?.textContent
+        && !document.querySelector('ptspinner')""", timeout=8000)
     sent = [t for r in run_e2e.translate_requests(mark) for t in r["texts"]]
     check("双语时相邻按钮分别翻译，各自保留原文",
           all(word in sent for word in ("Save", "Cancel")) and page.evaluate("""() =>
               [...document.querySelectorAll('#actions button')].every(b =>
                 b.firstChild.nodeType === Node.TEXT_NODE && b.firstChild.data.trim() &&
-                b.querySelectorAll('pt-translation').length === 1)"""), sent)
+                b.querySelectorAll('pttranslation').length === 1)"""), sent)
     check("斜杠标签仅在交互项中放行，路径、包名、正文与原生下拉不改写",
-          run_e2e.count(page, "#choices button pt-translation, #choices [role=tab] pt-translation") == 3
+          run_e2e.count(page, "#choices button pttranslation, #choices [role=tab] pttranslation") == 3
           and not run_e2e.translated(page, "#skip")
           and not any(word in text for word in ("src/main.ts", "auto-changelog", "Newest", "Oldest") for text in sent))
     check("句中 inline-flex 链接保留在完整句子的请求内",
           any("Buy" in t and "next boat" in t for t in sent)
-          and run_e2e.count(page, "#sentence > pt-translation") == 1
+          and run_e2e.count(page, "#sentence > pttranslation") == 1
           and not run_e2e.translated(page, "#sentence > a"))
     check("逐字标题合并为单词，显式留有间距的字母仍独立", "Voyage" in sent and "V o y a g e" in sent)
 
     def check_controls(mode):
         actual = page.evaluate(sizes)
         check(f"{mode}时 7em 按钮宽度与复选框尺寸、边框不变", actual == initial, str(actual))
-        check(f"{mode}时没有错误提示或等待标记", not run_e2e.count(page, "pt-error, pt-spinner"))
+        check(f"{mode}时没有错误提示或等待标记", not run_e2e.count(page, "pterror, ptspinner"))
         check(f"{mode}时嵌套复选框仍在两段译文之间",
               page.eval_on_selector("#nested", """label => {
-                  const fragments = label.querySelectorAll('pt-translation');
+                  const fragments = label.querySelectorAll('pttranslation');
                   const [first, last] = fragments.length ? fragments : [...label.childNodes].filter(
                       n => n.nodeType===Node.TEXT_NODE && n.data.includes('译:')).map(n=>{
                           const r=document.createRange(); r.selectNodeContents(n); return r;
@@ -97,7 +97,7 @@ def group_controls_review(env):
             before = field.is_checked()
             field.click(timeout=1500)
             clicked = field.is_checked() != before
-            output = page.locator(label + " pt-translation").first
+            output = page.locator(label + " pttranslation").first
             if output.is_visible():
                 output.click(timeout=1500)
             else:
@@ -192,19 +192,19 @@ def group_controls_review(env):
     page.wait_for_timeout(500)
     page.wait_for_function("""() => document.querySelector('#image').firstChild.data?.startsWith('译:') &&
         !document.querySelector('#image img')""", timeout=5000)
-    check("同文移除图片不保留旧占位", not run_e2e.count(page, "#image img, #image pt-error"))
+    check("同文移除图片不保留旧占位", not run_e2e.count(page, "#image img, #image pterror"))
     env.patch(displayMode="bilingual")
-    page.wait_for_selector("#anchor pt-translation", timeout=4000)
-    check("切回双语仍有独立按钮译文", run_e2e.count(page, "#actions button pt-translation") == 2)
+    page.wait_for_selector("#anchor pttranslation", timeout=4000)
+    check("切回双语仍有独立按钮译文", run_e2e.count(page, "#actions button pttranslation") == 2)
     check("智能正文不自动翻译导航", not run_e2e.translated(page, "nav"))
     # Programmatic selections don't move focus away from the checkbox we just clicked.
     page.focus("#direct")
     run_e2e.select(page, "#direct")
     env.command("translate-selection", page)
-    page.wait_for_function("!!document.querySelector('#direct pt-translation')?.textContent", timeout=5000)
-    check("手动选中的行内导航链接可原位翻译，不扩展到相邻链接", run_e2e.count(page, "nav pt-translation") == 1)
+    page.wait_for_function("!!document.querySelector('#direct pttranslation')?.textContent", timeout=5000)
+    check("手动选中的行内导航链接可原位翻译，不扩展到相邻链接", run_e2e.count(page, "nav pttranslation") == 1)
     env.set_active(page, False)
-    page.wait_for_selector("pt-translation", state="detached", timeout=4000)
+    page.wait_for_selector("pttranslation", state="detached", timeout=4000)
     check("还原后原始结构、属性及页面后来添加的图标和文字均保留",
           page.evaluate("original.isEqualNode(document.querySelector('main'))"))
     page.close()

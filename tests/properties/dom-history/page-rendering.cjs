@@ -73,7 +73,7 @@ function changedBeforeDrawing(env, n, moved) {
   else Object.defineProperty(n % 2 ? host : node, 'isContentEditable', { value: true, configurable: true });
   control.toDraw.add(item);
   control.draw();
-  assert.equal(!!root.querySelector('pt-translation'), false, 'unexpected copied or translated element');
+  assert.equal(!!root.querySelector(':is(pt-translation,pttranslation)'), false, 'unexpected copied or translated element');
 }
 
 function copiedOutput(env, n) {
@@ -91,8 +91,8 @@ function copiedOutput(env, n) {
   for (let depth = 0; depth < Math.floor(n / 2); depth++) parent = parent.appendChild(env.document.createElement('div'));
   parent.appendChild(clone);
   deliverMutations(control, { arrived: new Set([clone]) });
-  assert.ok(host.querySelector('pt-translation'), 'original output stays');
-  assert.equal(!!clone.querySelector('pt-translation'), false, 'unexpected copied or translated element');
+  assert.ok(host.querySelector(':is(pt-translation,pttranslation)'), 'original output stays');
+  assert.equal(!!clone.querySelector(':is(pt-translation,pttranslation)'), false, 'unexpected copied or translated element');
   assert.equal(clone.querySelector('b').textContent, 'source');
 }
 
@@ -109,7 +109,7 @@ function editorAfterDrawing(env, n) {
   Object.defineProperty(editable, 'isContentEditable', { value: true });
   deliverMutations(control, { editable: new Set([editable]) });
   assert.equal(control.items.has(host), false);
-  assert.equal(!!host.querySelector('pt-translation'), false, 'unexpected copied or translated element');
+  assert.equal(!!host.querySelector(':is(pt-translation,pttranslation)'), false, 'unexpected copied or translated element');
 }
 
 function shadowSiteRule(env, n) {

@@ -41,7 +41,6 @@ def group_layout_guard(env):
     page.eval_on_selector("#panel", "p=>p.style.width='125px'")
     page.wait_for_timeout(420)
     e.check("网页在窗口宽度不变时压窄容器也能撤销",page.locator("#panel").text_content() == 'New stories')
-    page.eval_on_selector("#panel", "p=>p.removeAttribute('style')")
     page.set_viewport_size({"width": 500, "height": 900})
     page.wait_for_timeout(550)
     e.check("缩放后新增裁切会撤销", page.locator("#resize").text_content() == 'Top stories')
@@ -63,8 +62,13 @@ def group_layout_guard(env):
         popup.close()
     page.bring_to_front()
     before = len(e.translate_requests(mark))
+    page.eval_on_selector("#panel", "p=>p.removeAttribute('style')")
+    page.wait_for_timeout(520)
+    e.check("扩宽后恢复能放下的译文，仍狭窄的段落保持原文",
+            page.locator("#panel").text_content() == REPLIES["New stories"]
+            and page.locator("#resize").text_content() == 'Top stories')
     env.patch(displayMode="bilingual")
-    page.wait_for_selector("#ok pt-translation", timeout=4000)
+    page.wait_for_selector("#ok pttranslation", timeout=4000)
     env.patch(displayMode="translationOnly")
     page.wait_for_function("document.getElementById('ok').textContent==='早上好'")
     page.wait_for_timeout(450)

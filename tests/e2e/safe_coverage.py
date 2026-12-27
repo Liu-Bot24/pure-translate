@@ -107,7 +107,7 @@ def delayed(env):
         "停止后恢复网页最新内容和操作",
         page.evaluate("""panel.textContent==='Fresh summary' &&
       late.shadowRoot.querySelector('p').textContent==='Another note' &&
-      !changes && !document.querySelector('pt-translation,[data-pt-render]')"""),
+      !changes && !document.querySelector('pttranslation,[data-pt-render]')"""),
     )
     mark = len(e.requests_log)
     page.evaluate(

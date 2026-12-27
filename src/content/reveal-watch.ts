@@ -1,8 +1,8 @@
-import { concealedByStyle } from './source-policy';
+import { concealedByStyle, concealedText } from './source-policy';
 
 export interface RevealWatch {
   /** Text left out for being invisible; told of once when it can be seen. */
-  watch(element: Element, waitForFont?: boolean): void;
+  watch(element: Element, waitForText?: boolean): void;
   stop(): void;
 }
 
@@ -17,7 +17,7 @@ const LISTEN: AddEventListenerOptions = { capture: true, passive: true };
  * Inline elements report no size of their own, so share the parent's box. */
 export function createLateRootWatch(opened: (root: ShadowRoot) => void) {
   const waiting = new Map<Element, Set<Element>>();
-  let count = 0;
+  const mounts = new Map<Element, Element>();
   let observer: ResizeObserver | undefined;
   let settle: ReturnType<typeof setTimeout> | undefined;
   const pending = new Map<Element, { box: Element; at: number }>();
@@ -54,28 +54,36 @@ export function createLateRootWatch(opened: (root: ShadowRoot) => void) {
       (host.childElementCount === 1 && !host.matches(':defined')));
   }
 
+  function release(host: Element, box: Element) {
+    pending.delete(host);
+    placeholders.delete(host);
+    mounts.delete(host);
+    const hosts = waiting.get(box);
+    if (hosts?.delete(host) && !hosts.size) {
+      observer?.unobserve(box);
+      waiting.delete(box);
+    }
+    if (host.isConnected && host.shadowRoot) opened(host.shadowRoot);
+  }
+
   function check(box: Element) {
     const hosts = waiting.get(box);
     if (!hosts) return;
     for (const host of hosts) {
       if (waitingForRoot(host, box)) continue;
-      pending.delete(host);
-      placeholders.delete(host);
-      hosts.delete(host);
-      count--;
-      if (host.isConnected && host.shadowRoot) opened(host.shadowRoot);
-    }
-    if (!hosts.size) {
-      observer?.unobserve(box);
-      waiting.delete(box);
+      release(host, box);
     }
   }
 
   return {
     watch(host: Element, inline: boolean) {
-      if (count >= 256 || typeof ResizeObserver === 'undefined') return;
+      if (typeof ResizeObserver === 'undefined') return;
+      const box = inline && host.parentElement ? host.parentElement : host;
+      const previous = mounts.get(host);
+      if (previous === box) return;
+      if (previous) release(host, previous);
       // Leave capacity for named mounts and custom elements on skeleton-heavy pages.
-      if (count >= 64 && host.localName === 'div' && !host.id) return;
+      if (mounts.size >= 64 && host.localName === 'div' && !host.id) return;
       if (host.firstElementChild && placeholders.size >= 32) {
         // A fixed-size component can finish in light DOM after its one
         // check. Reclaim an obsolete entry on demand without polling.
@@ -87,7 +95,12 @@ export function createLateRootWatch(opened: (root: ShadowRoot) => void) {
         }
         if (placeholders.size >= 32) return;
       }
-      const box = inline && host.parentElement ? host.parentElement : host;
+      // Empty components can stay mounted forever. Prefer the newest
+      // candidates under pressure, without shortening a normal slow mount.
+      if (mounts.size >= 256) {
+        const oldest = mounts.entries().next().value;
+        if (oldest) release(oldest[0], oldest[1]);
+      }
       let hosts = waiting.get(box);
       if (!hosts) {
         observer ??= new ResizeObserver(entries => entries.forEach(entry => check(entry.target)));
@@ -96,7 +109,7 @@ export function createLateRootWatch(opened: (root: ShadowRoot) => void) {
       }
       if (!hosts.has(host)) {
         hosts.add(host);
-        count++;
+        mounts.set(host, box);
         if (host.firstElementChild) placeholders.set(host, box);
         pending.set(host, { box, at: performance.now() + delay });
         settle ??= setTimeout(checkDue, delay);
@@ -110,7 +123,7 @@ export function createLateRootWatch(opened: (root: ShadowRoot) => void) {
       placeholders.clear();
       observer?.disconnect();
       waiting.clear();
-      count = 0;
+      mounts.clear();
     },
   };
 }
@@ -122,7 +135,7 @@ export function createLateRootWatch(opened: (root: ShadowRoot) => void) {
  */
 export function createRevealWatch(options: { revealed(elements: Element[]): void }): RevealWatch {
   const waiting = new Set<Element>();
-  const zeroFont = new WeakSet<Element>();
+  const hiddenText = new WeakSet<Element>();
   let chained = new WeakSet<Element>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cost = 0;
@@ -146,11 +159,11 @@ export function createRevealWatch(options: { revealed(elements: Element[]): void
       if (element.isConnected) {
         const style = getComputedStyle(element);
         if (style.display === 'none' || style.visibility !== 'visible' || concealedByStyle(style) ||
-            (zeroFont.has(element) && style.fontSize === '0px')) continue;
+            (hiddenText.has(element) && concealedText(element, style))) continue;
         shown.push(element);
       }
       waiting.delete(element);
-      zeroFont.delete(element);
+      hiddenText.delete(element);
     }
     cost = performance.now() - start;
     if (waiting.size === 0) rest();
@@ -158,10 +171,10 @@ export function createRevealWatch(options: { revealed(elements: Element[]): void
   }
 
   return {
-    watch(element, waitForFont = false) {
+    watch(element, waitForText = false) {
       if (waiting.has(element)) return;
-      if (waitForFont) zeroFont.add(element);
-      else zeroFont.delete(element);
+      if (waitForText) hiddenText.add(element);
+      else hiddenText.delete(element);
       if (waiting.size === 0) for (const type of SIGNALS) addEventListener(type, signal, LISTEN);
       waiting.add(element);
       for (let at: Element | null = element; at && !chained.has(at); ) {

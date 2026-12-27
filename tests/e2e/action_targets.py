@@ -97,7 +97,7 @@ def activate(env, page, mode):
     page.locator('#bus').press('Enter')
     page.locator('#train').press('Enter')
     page.locator('#send').press('Space')
-    page.locator('#outside pt-translation' if mode=='bilingual' else '#outside span').first.evaluate(
+    page.locator('#outside pttranslation' if mode=='bilingual' else '#outside span').first.evaluate(
         """el=>{const r=el.getBoundingClientRect(); window.xy=[r.left+r.width/2,r.top+r.height/2]}""")
     page.mouse.click(*page.evaluate('xy'))
     disabled = box(page, '#locked')
@@ -108,11 +108,11 @@ def activate(env, page, mode):
                     'more','details','river','bus','train','go Unsent draft','outside'], calls)
     e.check(mode+' no altered labels, fake destinations or duplicate focus targets', page.evaluate("""()=>
         intact() && edits===0 && !location.hash && document.querySelectorAll('#actions a').length===1 &&
-        mixed.querySelectorAll('a').length===1 && !more.parentElement.querySelector('pt-translation a')"""))
+        mixed.querySelectorAll('a').length===1 && !more.parentElement.querySelector('pttranslation a')"""))
     e.check(mode+' adjacent headings, prose, ordinary links and buttons still translate',
             page.evaluate("""mode=>title.textContent.includes('选择路线') && mixed.textContent.includes('河边') &&
                 info.textContent.includes('指南') && outside.textContent.includes('计划散步') &&
-                (mode!=='bilingual' || info.querySelector('pt-translation a')?.hash==='#guide')""", mode))
+                (mode!=='bilingual' || info.querySelector('pttranslation a')?.hash==='#guide')""", mode))
 
 
 def route_checks(env):
@@ -130,7 +130,7 @@ def route_checks(env):
         page = open_fixture(env, 'https://'+path, body)
         try:
             env.set_active(page,True)
-            page.wait_for_function("copy.textContent.includes('选择路线') && !document.querySelector('pt-spinner')",timeout=5200)
+            page.wait_for_function("copy.textContent.includes('选择路线') && !document.querySelector('ptspinner')",timeout=5200)
             if protect:
                 page.locator('#route').click()
                 page.locator('#rail').press('Enter')
@@ -139,7 +139,7 @@ def route_checks(env):
                         wait_for(page,lambda: env.state(page)['separate']==2))
             else:
                 e.check('nearby routes still use regular translations on '+path, page.evaluate(
-                    "route.textContent.includes('搭早班车') && document.querySelector('pt-translation a')?.hash==='#missing'"))
+                    "route.textContent.includes('搭早班车') && document.querySelector('pttranslation a')?.hash==='#missing'"))
         finally:
             page.close()
 
@@ -161,10 +161,10 @@ def command_changes(env):
     try:
         env.set_active(page,True)
         normal = """() => route.textContent.includes('搭早班车') && original===route.firstChild &&
-          option===rail && option.parentElement.querySelector('pt-translation a')?.pathname==='/guide'"""
+          option===rail && option.parentElement.querySelector('pttranslation a')?.pathname==='/guide'"""
         page.wait_for_function(normal,timeout=5200)
         e.check('a genuine prose link inside a dialog keeps its destination',
-                page.evaluate("normal.querySelector('pt-translation a')?.pathname==='/guide'"))
+                page.evaluate("normal.querySelector('pttranslation a')?.pathname==='/guide'"))
         e.check('a dialog does not turn separate article or sidebar labels into menu commands',
                 wait_for(page,lambda: page.evaluate("""articleAction.textContent.includes('计划散步') &&
                       sideAction.textContent.includes('改乘轮渡')""")))
@@ -184,7 +184,7 @@ def command_changes(env):
                      normal.querySelector('a').removeAttribute('data-action')""")
         page.wait_for_function(normal,timeout=5200)
         e.check('removing the command restores all links without new requests',
-                wait_for(page,lambda: page.evaluate("normal.querySelector('pt-translation a')?.pathname==='/guide'"))
+                wait_for(page,lambda: page.evaluate("normal.querySelector('pttranslation a')?.pathname==='/guide'"))
                 and not e.translate_requests(mark))
     finally:
         page.close()
@@ -203,12 +203,12 @@ def group_action_targets(env):
         env.set_active(page, True)
         e.check('loading does not insert controls or alter their child order',
                 wait_for(page,lambda: bool(e.translate_requests(mark)),3500) and page.evaluate('edits===0'))
-        page.wait_for_function("title.textContent.includes('选择路线') && !document.querySelector('pt-spinner')",timeout=8000)
+        page.wait_for_function("title.textContent.includes('选择路线') && !document.querySelector('ptspinner')",timeout=8000)
         e.check('form input stays local', all('Unsent draft' not in s for r in e.translate_requests(mark) for s in r['texts']))
         for mode in ('bilingual','translationOnly'):
             if mode=='translationOnly':
                 env.patch(displayMode=mode)
-                page.wait_for_function("!document.querySelector('#title pt-translation')",timeout=4500)
+                page.wait_for_function("!document.querySelector('#title pttranslation')",timeout=4500)
             wait_for(page, lambda: len(projected(env,page))>=len(TARGETS)-(mode=='bilingual'),1500)
             activate(env, page, mode)
         page.evaluate("""() => {

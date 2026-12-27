@@ -22,6 +22,7 @@ import { canonicalJson, loadSettings, onSettingsChanged, saveSettings, setSettin
 import { imageTranslationOn } from '@/lib/router';
 import { fullSettings, initializeInstall, keepEarlierDefaults, moveSecretsOut, replaceAll, saveFromAnywhere, takeBackup } from '@/lib/settings-store';
 import { TranslationService } from '@/lib/translation-service';
+import { publicError } from '@/lib/providers/types';
 
 const MENU_TOGGLE = 'pure-translate-toggle';
 const MENU_DISPLAY = 'pure-translate-display';
@@ -111,6 +112,7 @@ export default defineBackground(() => {
     const effective = async () => resolveSettings(await fullSettings(), sender.tab?.url ?? '');
     // The extension's own pages, as opposed to the script in a web page.
     const trusted = sender.id === browser.runtime.id && (sender.url ?? '').startsWith(browser.runtime.getURL('/'));
+    const detail = (error: Error) => trusted ? error.message : publicError(error);
     switch (message.type) {
       case 'translate': {
         const { texts, type: _type, cachedOnly, job, recheck, permit, ...options } = message;
@@ -121,24 +123,33 @@ export default defineBackground(() => {
           .then(async (settings): Promise<TranslateResponse> => {
             if (options.partial) {
               const { translations, errors, temporary } = await service.translateSome(texts, settings, options, pending.control);
-              return { ok: true, translations, temporary, errors: errors.some(Boolean) ? errors.map((error) => error?.message ?? '') : undefined };
+              return { ok: true, translations, temporary, errors: errors.some(Boolean) ? errors.map((error) => error ? detail(error) : '') : undefined };
             }
             if (!cachedOnly) return { ok: true, translations: await service.translate(texts, settings, options, pending.control) };
             const known = await service.lookup(texts, settings, options);
             if (!recheck) service.countReused(options.scene, new Set(texts.filter((_text, i) => known[i] !== null)).size, pending.control);
             return { ok: true, translations: known.map((value) => value ?? ''), known: known.map((value) => value !== null) };
           })
-          .then(sendResponse, (error: Error) => sendResponse({ ok: false, error: error.message } satisfies TranslateResponse))
+          .then(sendResponse, (error: Error) => sendResponse({ ok: false, error: detail(error) } satisfies TranslateResponse))
           .finally(pending.done);
         return true;
       }
       case 'translateImage': {
-        const pending = track(sender, message.job);
+        const pending = track(sender, message.job, message.permit ?? '');
+        // An old card can name its own model. Recheck the image switch even
+        // while the originating document is waiting for its settings update.
+        const control = {
+          ...pending.control,
+          validate: async () => {
+            const [allowed, latest] = await Promise.all([pending.control.validate?.(), loadSettings()]);
+            return allowed === true && !!latest.imageEngine;
+          },
+        };
         effective()
-          .then((settings) => service.translateImage(message.src, settings, { targetLang: message.targetLang, engine: message.engine }, pending.control))
+          .then((settings) => service.translateImage(message.src, settings, { targetLang: message.targetLang, engine: message.engine }, control))
           .then(
             (text) => sendResponse({ ok: true, text } satisfies ImageResponse),
-            (error: Error) => sendResponse({ ok: false, error: error.message } satisfies ImageResponse),
+            (error: Error) => sendResponse({ ok: false, error: detail(error) } satisfies ImageResponse),
           )
           .finally(pending.done);
         return true;
@@ -147,7 +158,7 @@ export default defineBackground(() => {
         const pending = track(sender, message.job, message.permit ?? '');
         effective()
           .then((settings) => service.prepareContext(message.sample, settings, message.read, pending.control))
-          .then(sendResponse, (error: Error) => sendResponse({ status: 'failed', error: error.message }))
+          .then(sendResponse, (error: Error) => sendResponse({ status: 'failed', error: detail(error) }))
           .finally(pending.done);
         return true;
       }
@@ -168,14 +179,15 @@ export default defineBackground(() => {
         // Each direct parent can inspect its iframe, even for a different origin.
         // Only the addressed parent answers. No page text travels on this channel.
         const checks = message.path.map((_, index) => sendToTab(tabId, {
-          type: 'checkChild', path: message.path.slice(0, index + 1), topUrl: sender.tab?.url, explicit: message.explicit,
+          type: 'checkChild', path: message.path.slice(0, index + 1), topUrl: sender.tab?.url,
+          explicit: message.explicit, page: message.page,
         }, index === 0 ? 0 : undefined));
         Promise.all(checks).then(answers => sendResponse(answers.every(answer => answer === true)), () => sendResponse(false));
         return true;
       }
       case 'frameScopeChanged':
         if (tabId !== undefined && sender.frameId === 0) {
-          void sendToTab(tabId, { type: 'frameScopeChanged' }).catch(() => undefined);
+          void sendToTab(tabId, { type: 'frameScopeChanged', topUrl: sender.tab?.url }).catch(() => undefined);
         }
         return false;
       case 'frameInit':
@@ -222,23 +234,28 @@ export default defineBackground(() => {
         takeBackup(message.includeKeys).then(sendResponse, () => sendResponse(undefined));
         return true;
       case 'getTabState':
+        if (!trusted) return false;
         popupState(message.tabId).then(sendResponse);
         return true;
       case 'setTabState':
+        if (!trusted) return false;
         sendToReadyTab(message.tabId, { type: 'setState', active: message.active })
           .then(() => popupState(message.tabId))
           .then(sendResponse);
         return true;
       case 'restoreTab':
+        if (!trusted) return false;
         sendToTab(message.tabId, { type: 'restore' })
           .catch(() => undefined)
           .then(() => popupState(message.tabId))
           .then(sendResponse);
         return true;
       case 'retryFailed':
+        if (!trusted) return false;
         void sendToTab(message.tabId, { type: 'retryFailed' }).catch(() => undefined);
         return false;
       case 'testEngine':
+        if (!trusted) return false;
         fullSettings()
           .then((settings) => service.test(message.ref, resolveSettings(settings, '')))
           .then(
@@ -247,6 +264,7 @@ export default defineBackground(() => {
           );
         return true;
       case 'listModels':
+        if (!trusted) return false;
         fullSettings()
           .then((settings) => {
             const provider = settings.providers.find((item) => item.id === message.providerId);
@@ -259,6 +277,7 @@ export default defineBackground(() => {
           );
         return true;
       case 'cacheStats':
+        if (!trusted) return false;
         service.cacheStats().then(sendResponse);
         return true;
       case 'usageReport':
@@ -276,6 +295,7 @@ export default defineBackground(() => {
         );
         return true;
       case 'clearCache':
+        if (!trusted) return false;
         service.clearCache().then(
           () => sendResponse({ ok: true, translations: [] } satisfies TranslateResponse),
           (error: Error) => sendResponse({ ok: false, error: error.message } satisfies TranslateResponse),
@@ -521,12 +541,14 @@ async function syncMenus(tabId?: number): Promise<void> {
 const knownActive = new Map<number, boolean>();
 
 async function onPageState(tabId: number, state: PageState): Promise<void> {
+  // Do not let a slow badge or menu update delay or reorder frame stops.
+  const changed = knownActive.get(tabId) !== state.active;
+  if (changed) {
+    knownActive.set(tabId, state.active);
+    void sendToTab(tabId, { type: 'setState', active: state.active, framesOnly: true }).catch(() => undefined);
+  }
   await setBadge(tabId, state);
-  if (knownActive.get(tabId) === state.active) return;
-  knownActive.set(tabId, state.active);
-  if ((await frontTabId()) === tabId) void syncMenus(tabId);
-  // Bring frames loaded before the change (or before the top frame) in line.
-  void sendToTab(tabId, { type: 'setState', active: state.active }).catch(() => undefined);
+  if (changed && (await frontTabId()) === tabId) void syncMenus(tabId);
 }
 
 /**

@@ -37,7 +37,7 @@ def group_in_place(env):
     }""")
     mark = len(e.requests_log)
     env.set_active(page, True)
-    page.wait_for_function("measure.textContent.includes('译:') && !document.querySelector('pt-spinner')", timeout=7000)
+    page.wait_for_function("measure.textContent.includes('译:') && !document.querySelector('ptspinner')", timeout=7000)
     e.check("自动渲染不打断已有选区", page.evaluate("getSelection().toString() === 'the'"))
     page.evaluate("getSelection().removeAllRanges()")
     page.wait_for_function("selected.textContent.includes('译:')", timeout=5000)
@@ -54,21 +54,21 @@ def group_in_place(env):
     }""") and page.get_by_role("heading", name="译:Explore the", exact=True).count() == 1)
     requests = len(e.translate_requests(mark))
     env.patch(displayMode="bilingual")
-    page.wait_for_selector("#measure pt-translation", timeout=5000)
+    page.wait_for_selector("#measure pttranslation", timeout=5000)
     e.check("切换双语复用原文节点，完整显示原文和译文", page.evaluate("""() =>
         sources.every(({el,node,text})=>el.firstChild===node && node.data===text &&
-            el.querySelector('pt-translation')?.textContent==='译:'+text.slice(0,12))"""))
+            el.querySelector('pttranslation')?.textContent==='译:'+text.slice(0,12))"""))
     page.wait_for_timeout(220)
     e.check("固定高度且同行有空间时，译文在可见范围内，原节点和高度不变", page.evaluate("""()=>{
         const {el,node,text,h}=sources.find(x=>x.el.id==='height');
-        const t=el.querySelector('pt-translation');
+        const t=el.querySelector('pttranslation');
         if(!t||el.firstChild!==node||node.data!==text||el.offsetHeight!==h)return false;
         const box=el.getBoundingClientRect(), r=new Range();r.selectNodeContents(t);
         const a=r.getBoundingClientRect();r.selectNodeContents(node);const b=r.getBoundingClientRect();
         return a.width>0&&a.height>0&&a.left>=b.right-1&&a.right<=box.right+1&&a.top>=box.top-1&&a.bottom<=box.bottom+1;
     }"""))
     env.patch(displayMode="translationOnly")
-    page.wait_for_function("measure.firstChild.data.includes('译:') && !document.querySelector('pt-translation')", timeout=5000)
+    page.wait_for_function("measure.firstChild.data.includes('译:') && !document.querySelector('pttranslation')", timeout=5000)
     e.check("仅切换模式没有额外请求", requests == len(e.translate_requests(mark)))
     page.evaluate("""() => {
         document.getElementById('normalize').normalize();
@@ -101,6 +101,13 @@ def check_styles(env):
     page.evaluate("""() => {
         window.pristine=document.querySelector('main').cloneNode(true);
         window.originalWidth=heading.offsetWidth;
+        // rgb() and relative color(srgb ...) can mean the same RGBA.
+        window.rgba=value=>{
+          const ctx=document.createElement('canvas').getContext('2d')
+          ctx.fillStyle=value
+          ctx.fillRect(0,0,1,1)
+          return Array.from(ctx.getImageData(0,0,1,1).data).join(',')
+        };
     }""")
     env.set_active(page,True)
     page.wait_for_function("plain.firstChild.data.startsWith('译:')")
@@ -121,9 +128,11 @@ def check_styles(env):
         env.patch(fontScale=scale, translationColor='#112233')
         page.wait_for_function(f"getComputedStyle(plain).fontSize==='{scale//5}px'",timeout=3000)
         e.check(f"字号 {scale}% 不累乘或改变限宽",page.evaluate("""heading.offsetWidth===originalWidth &&
-            getComputedStyle(plain).color==='rgb(17, 34, 51)' && getComputedStyle(heading).fontSize==='24px'"""))
+            rgba(getComputedStyle(plain).color)==='17,34,51,255' &&
+            rgba(getComputedStyle(plain).webkitTextFillColor)==='17,34,51,255' &&
+            getComputedStyle(heading).fontSize==='24px'"""))
     e.check("部分文字着色不修改复选框",page.evaluate("""CSS.highlights.has('pure-translate-fragment') &&
-        getComputedStyle(document.querySelector('input')).color!=='rgb(17, 34, 51)'"""))
+        rgba(getComputedStyle(document.querySelector('input')).color)!=='17,34,51,255'"""))
     env.patch(translationColor='', customCss='pt-translation{color:rgb(1, 29, 60);display:none}')
     page.wait_for_function("getComputedStyle(plain).color==='rgb(1, 29, 60)'",timeout=3000)
     e.check("兼容自定义颜色，不把隐藏规则套在网页容器上",page.locator('#plain').is_visible())

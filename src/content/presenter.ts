@@ -1,6 +1,8 @@
 import { type MarkupNode, parseMarkup } from '../lib/markup';
-import { type Passage, TRANSLATION_TAG } from './model';
+import { ERROR_TAG, type Passage, SPINNER_TAG, TRANSLATION_TAG } from './model';
 import { MenuLabels, protectedAction, protectedLabel } from './menu-labels';
+import { isFullscreen } from './overlay';
+import { INK, TranslationInk } from './translation-ink';
 import { headingRow, type HeadingRow } from './translation-layout';
 import { planText, TextWrites, type TextWrite } from './text-projection';
 import { InPlaceStyles, RENDER, SIZE, type Decoration } from './in-place-styles';
@@ -56,6 +58,8 @@ class State implements Output {
   inlineBeside: string | null = null;
   rejectedBeside: string | null = null;
   unstyled: string | null = null;
+  rejectedScale = 0;
+  waitingForSpace?: HTMLElement;
   get connected(): boolean {
     if (this.separate) return this.passage.host.isConnected;
     return this.direct ? this.direct.every(({ node }) => node.isConnected) : !!this.element?.isConnected;
@@ -99,7 +103,9 @@ function sameSources(a: Passage, b: Passage): boolean {
   if (a.sources?.some((run, i) => run.href !== b.sources?.[i]?.href)) return false;
   for (const [id, part] of a.parts) {
     const other = b.parts.get(id);
-    if (other?.element !== part.element || other.atom !== part.atom || other.media !== part.media) return false;
+    if (other?.element !== part.element || other.atom !== part.atom || other.media !== part.media ||
+        other.words !== part.words || other.copyNodes?.size !== part.copyNodes?.size) return false;
+    if (part.copyNodes) for (const node of part.copyNodes) if (!other.copyNodes?.has(node)) return false;
   }
   return true;
 }
@@ -127,7 +133,7 @@ function setAttribute(element: Element, name: string, value: string | null): voi
 
 function neutralize(element: Element): void {
   for (const name of element.getAttributeNames()) {
-    if (name === 'id' || name === RENDER || name === SIZE || name.startsWith('on')) element.removeAttribute(name);
+    if (name === 'id' || name === RENDER || name === SIZE || name === INK || name.startsWith('on')) element.removeAttribute(name);
   }
 }
 
@@ -136,20 +142,21 @@ const LIVE =
   'script,template,iframe,frame,object,embed,video,audio,input,textarea,select,button,meter,progress,' + TRANSLATION_TAG;
 
 /** A copy of a page element that cannot be mistaken for it or do anything; null for an element that is left out. */
-function copy(source: Element, deep: boolean): Element | null {
-  if (source.matches(LIVE)) return null;
+function copy(source: Element, deep: boolean, copyNodes?: ReadonlySet<Node>): Element | null {
+  if (copyNodes?.size === 0 || source.matches(LIVE)) return null;
   // Keep the translated words in mixed prose, but never create a second,
   // focusable confirmation link that bypasses the original click handler.
   if (source.localName === 'a' && protectedAction(source, true)) return null;
   // Live elements inside are never cloned, not even to be thrown away: a cloned media element starts loading.
-  const whole = deep && !source.querySelector(LIVE);
+  const whole = deep && !copyNodes && !source.querySelector(LIVE);
   const clone = source.cloneNode(whole) as Element;
   neutralize(clone);
   if (whole) {
     for (const inner of clone.querySelectorAll('*')) neutralize(inner);
   } else if (deep) {
     for (const child of source.childNodes) {
-      const inner = child.nodeType === 1 ? copy(child as Element, true) : child.cloneNode();
+      if (copyNodes && !copyNodes.has(child)) continue;
+      const inner = child.nodeType === 1 ? copy(child as Element, true, copyNodes) : child.cloneNode();
       if (inner) clone.appendChild(inner);
     }
   }
@@ -160,8 +167,8 @@ function renderTranslation(passage: Passage, value: string): Node {
   const { parts, envelope } = passage;
   const placed = new Set<number>();
   /** Appends the copy and returns it; where an element is left out, what belongs inside goes to the parent. */
-  const put = (parent: Element | DocumentFragment, element: Element, deep: boolean): Element | DocumentFragment => {
-    const clone = copy(element, deep);
+  const put = (parent: Element | DocumentFragment, element: Element, deep: boolean, copyNodes?: ReadonlySet<Node>): Element | DocumentFragment => {
+    const clone = copy(element, deep, copyNodes);
     return clone ? parent.appendChild(clone) : parent;
   };
   const build = (nodes: MarkupNode[], parent: Element | DocumentFragment): void => {
@@ -178,7 +185,7 @@ function renderTranslation(passage: Passage, value: string): Node {
         continue;
       }
       // An atom is copied once, however the translator repeated or wrapped it.
-      if (!placed.has(node.id) && !part.media) put(parent, part.element, true);
+      if (!placed.has(node.id) && !part.media) put(parent, part.element, true, part.copyNodes);
       placed.add(node.id);
       build(children, parent);
     }
@@ -191,7 +198,7 @@ function renderTranslation(passage: Passage, value: string): Node {
   );
   for (const [id, part] of parts) {
     if (!part.atom || part.media || placed.has(id)) continue;
-    const clone = copy(part.element, true);
+    const clone = copy(part.element, true, part.copyNodes);
     if (clone) root.append(' ', clone);
   }
   return top;
@@ -199,8 +206,8 @@ function renderTranslation(passage: Passage, value: string): Node {
 
 function renderView(passage: Passage, view: View): Node {
   if (view.kind === 'translation') return renderTranslation(passage, view.value);
-  if (view.kind === 'waiting') return document.createElement('pt-spinner');
-  const error = document.createElement('pt-error');
+  if (view.kind === 'waiting') return document.createElement(SPINNER_TAG);
+  const error = document.createElement(ERROR_TAG);
   error.textContent = view.label;
   error.title = view.detail;
   return error;
@@ -234,6 +241,38 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   const outputs = new WeakMap<Element, State>();
   const writes = new TextWrites();
   const styles = new InPlaceStyles();
+  const ink = new TranslationInk();
+  // Reconsider a rejected result only after its *restored* box grows.
+  // Moving the mouse, scrolling or our own rollback must not start a loop.
+  const waiting = new Map<HTMLElement, { states: Set<State>; size?: DOMRectReadOnly }>();
+  let resize: ResizeObserver | undefined;
+
+  function watchSpace(state: State) {
+    const host = state.passage.host;
+    if (!redraw || !(host instanceof HTMLElement) || typeof ResizeObserver === 'undefined') return;
+    let group = waiting.get(host);
+    if (!group) {
+      if (waiting.size >= 128) return;
+      waiting.set(host, (group = { states: new Set() }));
+      resize ??= new ResizeObserver(entries => {
+        for (const { target, contentRect: rect } of entries) {
+          const pending = waiting.get(target as HTMLElement);
+          if (!pending || !rect.width || !rect.height || isFullscreen() || document.hidden) continue;
+          const prev = pending.size;
+          pending.size = rect;
+          if (!prev || !(rect.width > prev.width + 2 || (rect.height > prev.height + 2 && rect.width >= prev.width))) continue;
+          for (const output of pending.states) {
+            if (!output.connected || output.separate !== 'layout') continue;
+            output.rejected = output.rejectedBeside = output.unstyled = output.inlineBeside = null;
+            redraw(output);
+          }
+        }
+      });
+      resize.observe(host);
+    }
+    group.states.add(state);
+    state.waitingForSpace = host;
+  }
   const guard = redraw && new LayoutGuard((output) => {
     const state = output as State;
     if (state.element && state.shown?.kind === 'translation') {
@@ -268,6 +307,16 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   }
 
   function clear(state: State) {
+    ink.track(state, null);
+    const host = state.waitingForSpace;
+    if (host) {
+      const group = waiting.get(host);
+      if (group?.states.delete(state) && !group.states.size) {
+        resize?.unobserve(host);
+        waiting.delete(host);
+      }
+      state.waitingForSpace = undefined;
+    }
     if (menus && state.separate) {
       menus.forget(state);
       menuChanged = true;
@@ -308,6 +357,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
       state.stale = false;
     }
     place(element, state.passage);
+    ink.track(state, view.kind === 'translation' && look.color ? element : null);
   }
 
   type Plan =
@@ -327,6 +377,10 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
       return view.kind === 'translation' ? { state, kind: 'menu', view } : { state, kind: 'remove' };
     }
     if (passage.glyphRow && view.kind !== 'translation') return { state, kind: 'remove' };
+    if (look.fontScale < state.rejectedScale) {
+      state.rejected = state.rejectedBeside = state.unstyled = state.inlineBeside = null;
+      state.rejectedScale = 0;
+    }
     if (!look.translationOnly || view.kind !== 'translation') {
       if (view.kind === 'translation' && state.rejectedBeside === view.value) {
         return { state, kind: 'separate', view, reason: 'layout' };
@@ -375,17 +429,24 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
         } else if (plan.kind === 'separate') {
           state.separate = plan.reason;
           state.shown = plan.view;
+          if (plan.reason === 'layout') {
+            state.rejectedScale = look.fontScale;
+            watchSpace(state);
+          }
         } else if (plan.kind === 'direct') {
           if (!plan.keep) {
             if (!writes.apply(plan.edits)) continue;
             state.direct = plan.edits;
           }
           state.shown = plan.view;
-          styles.apply(state, plan.decoration, look);
+          styles.apply(state, plan.decoration);
+          if (!state.passage.fillsHost) ink.fragments(state, look);
+          else ink.track(state, look.color && styles.hasDecoration(state) ? plan.decoration?.host ?? null : null);
           if (plan.baseline) guard?.watch(state, plan.baseline);
           else guard?.changed(state);
         }
       }
+      ink.flush();
       if (menuChanged) {
         menuChanged = false;
         if (menus && !menus.commit()) menus = undefined;

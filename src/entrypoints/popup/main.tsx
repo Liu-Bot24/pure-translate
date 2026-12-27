@@ -109,7 +109,7 @@ function App() {
 
   const scoped = (patch: Parameters<typeof scopedPatch>[2]) => update(scopedPatch(settings, url, patch));
 
-  const floatingHidden = !!host && siteMatches(host, settings.floatingHiddenSites);
+  const hiddenByRule = !!effective.rule?.hideFloating;
   const pageEngine = engineForScene(effective, 'page');
   let supportsContext = false;
   try {
@@ -285,11 +285,12 @@ function App() {
           {settings.floatingButton && host && (
             <div class="pop-row">
               <span class="label">{t('悬浮球^row')}</span>
-              <span class="muted small">{t('在此网站显示')}</span>
+              <span class="muted small">{hiddenByRule ? t('网站规则已隐藏') : t('在此网站显示')}</span>
               <span class="end">
                 <Switch
                   label={t('在此网站显示悬浮球')}
-                  checked={!floatingHidden}
+                  checked={!effective.hideFloating}
+                  disabled={hiddenByRule}
                   onChange={(show) =>
                     void update({
                       floatingHiddenSites: show

@@ -21,7 +21,7 @@ def check(env):
           const s = p.getRootNode().getSelection(); s.removeAllRanges(); s.addRange(r);
         }""", depth)
         env.command("translate-selection", page)
-        frame.locator("pt-translation").get_by_text("译:", exact=False).wait_for()
+        frame.locator("pttranslation").get_by_text("译:", exact=False).wait_for()
         assert env.state(page)["translated"] == 1, ("popup count", depth)
         env.command("cycle-display", page)
         env.options.wait_for_function("async () => (await chrome.storage.local.get('settings')).settings.displayMode === 'translationOnly'")

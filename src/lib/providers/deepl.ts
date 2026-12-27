@@ -2,13 +2,13 @@ import { deeplCode } from '../languages';
 import { escapeAroundMarkup } from '../markup';
 import { parseHeaders } from '../settings';
 import { decodeEntities } from './entities';
-import { charCount, ProviderError, requestJson, translateParts, trimUrl, type ProviderCall, type TranslateRequest } from './types';
+import { charCount, checkedEndpoint, ProviderError, requestJson, translateParts, providerUrl, type ProviderCall, type TranslateRequest } from './types';
 import { t } from '../i18n';
 
 export async function translateDeepl(call: ProviderCall, { texts, target }: TranslateRequest): Promise<string[]> {
   if (!call.apiKey) throw new ProviderError(t('尚未填写 {name} 的 API Key', { name: call.provider.name }), false);
   const data = (await requestJson(
-    `${trimUrl(call.provider.baseUrl)}/translate`,
+    providerUrl(call.provider.baseUrl, '/translate'),
     {
       method: 'POST',
       headers: {
@@ -37,7 +37,7 @@ export async function translateDeeplx(call: ProviderCall, { texts, target, onPar
   return translateParts(texts.map((text) => [text]), async (group) => {
     const text = group[0]!;
     const data = (await requestJson(
-      call.provider.baseUrl.trim(),
+      checkedEndpoint(call.provider.baseUrl).href,
       {
         method: 'POST',
         headers: {

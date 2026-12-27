@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @contextmanager
-def package_at(rev):
+def package_at(rev,extension=None):
     if not rev:
-        yield ROOT / ".output/chrome-mv3"
+        yield extension or ROOT / ".output/chrome-mv3"
         return
     with tempfile.TemporaryDirectory(dir=ROOT / ".output") as tmp:
         folder = Path(tmp)
@@ -130,7 +130,7 @@ def appearance(env):
             for width in [761,1000,1080,1280,1320,1440,1600,1920,2560,3400]:
                 p.set_viewport_size({'width':width,'height':900})
                 good=p.evaluate("""() => {
-                  const samples=[...document.querySelectorAll('.style-tile pt-translation')];
+                  const samples=[...document.querySelectorAll('.style-tile :is(pt-translation,pttranslation)')];
                   return samples.length>0 && samples.every(el=>{
                     const r=document.createRange(); r.selectNodeContents(el);
                     const boxes=[...r.getClientRects()].filter(b=>b.width>1);
@@ -145,8 +145,8 @@ CASES={'5ee27a6':icons,'869a493':popup_title,'a0540cd':lambda e:detected_labels(
        'ecb5afc':lambda e:backup(e,'target'),'f3c048a':lambda e:backup(e,'snapshot'),'94c2d50':appearance}
 
 
-def check(ref,commit):
-    with package_at(ref) as ext, local_browser(ext) as env:
+def check(ref,commit,extension=None):
+    with package_at(ref,extension) as ext, local_browser(ext) as env:
         env.settings()
         try:
             CASES[commit](env)
@@ -157,7 +157,9 @@ def check(ref,commit):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--history',action='store_true')
+    source=parser.add_mutually_exclusive_group()
+    source.add_argument('--history',action='store_true')
+    source.add_argument('--extension',type=Path)
     parser.add_argument('commits',nargs='*')
     args=parser.parse_args()
     failed=False
@@ -165,7 +167,7 @@ if __name__=='__main__':
         revisions=[(commit+'^',False),(commit,True)] if args.history else [(None,True)]
         for ref,expected in revisions:
             try:
-                passed,detail=check(ref,commit)
+                passed,detail=check(ref,commit,args.extension)
                 print(commit,ref or 'worktree','PASS' if passed else 'FAIL',detail,flush=True)
                 failed |= passed!=expected
             except Exception as e:

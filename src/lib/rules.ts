@@ -17,6 +17,9 @@ function escapeRegex(text: string): string {
   return text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const SCHEME = /^[^/?#]+:\/\//;
+const authorityOf = (pattern: string) => pattern.split(/[/?#]/, 1)[0] ?? '';
+
 /** `example.com` covers subdomains; a path or a scheme narrows it; `*` matches anything. */
 export function urlMatches(url: string, pattern: string): boolean {
   const trimmed = pattern.trim().toLowerCase();
@@ -27,18 +30,35 @@ export function urlMatches(url: string, pattern: string): boolean {
   } catch {
     return false;
   }
-  const hostPath = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
-  if (trimmed.includes('://')) {
-    const wanted = new RegExp(`^${escapeRegex(trimmed).replace(/\*/g, '.*')}$`);
-    return wanted.test(`${parsed.protocol}//${hostPath}`) || wanted.test(url.toLowerCase());
+  // A question mark inside the fragment belongs to the fragment, not
+  // the page query. Ignore address parts that the pattern did not specify.
+  const value = parsed.pathname + (trimmed.split('#', 1)[0]!.includes('?') ? parsed.search : '') +
+    (trimmed.includes('#') ? parsed.hash : '');
+  const defaultPort = parsed.protocol === 'https:' ? '443' : parsed.protocol === 'http:' ? '80' : '';
+  const scheme = SCHEME.exec(trimmed)?.[0];
+  if (scheme) {
+    const head = scheme + authorityOf(trimmed.slice(scheme.length));
+    const tail = trimmed.slice(head.length);
+    const full = /^[?#]/.test(tail) ? head + '/' + tail : trimmed;
+    const wanted = new RegExp(`^${escapeRegex(full).replace(/\*/g, '.*')}$`);
+    // URL.host drops a default port. Restore it only for a rule spelling
+    // that exact port out, never for another service on the same host.
+    const hosts = [parsed.hostname, parsed.host];
+    if (!parsed.port && defaultPort && head.endsWith(':' + defaultPort)) hosts.push(parsed.hostname + ':' + defaultPort);
+    return hosts.some(host => wanted.test(`${parsed.protocol}//${host}${value}`.toLowerCase()))
+      || wanted.test(url.toLowerCase());
   }
-  const slash = trimmed.indexOf('/');
-  const hostPattern = (slash === -1 ? trimmed : trimmed.slice(0, slash)).replace(/^\*\./, '').replace(/^www\./, '');
-  const path = slash === -1 ? '' : trimmed.slice(slash);
+  const boundary = trimmed.search(/[/?#]/);
+  const authority = boundary === -1 ? trimmed : trimmed.slice(0, boundary);
+  const port = /:(\d+)$/.exec(authority)?.[1];
+  if (port && port !== (parsed.port || defaultPort)) return false;
+  const hostPattern = authority.replace(/:\d+$/, '').replace(/^\*\./, '').replace(/^www\./, '');
+  const tail = boundary === -1 ? '' : trimmed.slice(boundary);
+  const path = /^[?#]/.test(tail) ? '/' + tail : tail;
   const host = new RegExp(`(^|\\.)${escapeRegex(hostPattern).replace(/\*/g, '[^/]*')}$`);
   if (!host.test(parsed.hostname.toLowerCase())) return false;
   if (!path) return true;
-  return new RegExp(`^${escapeRegex(path).replace(/\*/g, '.*')}$`).test(parsed.pathname.toLowerCase());
+  return new RegExp(`^${escapeRegex(path).replace(/\*/g, '.*')}$`).test(value.toLowerCase());
 }
 
 /** In a site list `=host` is that host alone, without subdomains, and decides before any rule. */
@@ -50,10 +70,9 @@ function namesExactly(host: string, sites: string[]): boolean {
 /** Whether a pattern may take in some page of the host. */
 function mayCover(pattern: string, host: string): boolean {
   const trimmed = pattern.trim().toLowerCase();
-  const scheme = trimmed.indexOf('://');
-  if (scheme === -1) return urlMatches(`https://${host}/`, trimmed.split('/')[0] ?? '');
-  const rest = trimmed.slice(scheme + 3);
-  const named = (rest.split('/')[0] ?? '').replace(/:\d*$/, '');
+  const scheme = SCHEME.exec(trimmed)?.[0];
+  const named = authorityOf(trimmed.slice(scheme?.length ?? 0)).replace(/:\d+$/, '');
+  if (!scheme) return urlMatches(`https://${host}/`, named);
   // A wildcard there runs on across dots and slashes.
   return named.includes('*') || named.replace(/^www\./, '') === host;
 }

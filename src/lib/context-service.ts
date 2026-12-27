@@ -2,7 +2,7 @@ import { getLanguage } from './languages';
 import type { PersistentCache } from './persistent-cache';
 import { digest } from './prompts';
 import type { EffectiveSettings } from './rules';
-import { CancelledError } from './providers/types';
+import { CancelledError, publicError, structuredReply } from './providers/types';
 import { resolveEngine } from './router';
 import { canReadContext } from './settings';
 import type { Control } from './translation-service';
@@ -64,7 +64,7 @@ List at most ${MAX_TERMS} terms: names, jargon and recurring phrases whose trans
 }
 
 export function parseNotes(reply: string): PageNotes | null {
-  const text = reply.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const text = structuredReply(reply);
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start === -1 || end <= start) return null;
@@ -178,7 +178,7 @@ export class ContextService {
     } catch (error) {
       // Nobody waits for this reading any more; it was never sent, so nothing failed.
       if (pending !== this.pending || error instanceof CancelledError) return { status: 'unread' };
-      return this.fail(key, (error as Error).message, REQUEST_FAILURE_MS, settings.noCache);
+      return this.fail(key, publicError(error), REQUEST_FAILURE_MS, settings.noCache);
     }
   }
 

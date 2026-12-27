@@ -6,7 +6,7 @@ import { PersistentCache, type CacheStats } from './persistent-cache';
 import { stripMarkup } from './markup';
 import { digest, promptInstructions, termsIn, type PromptInput, type Term } from './prompts';
 import { chat, listModels, translateBatch, translateImage } from './providers/registry';
-import { CancelledError, ProviderError, ReplyFormatError, type CallUsage, type Gate, type ProviderCall } from './providers/types';
+import { CancelledError, IncompleteStreamError, ProviderError, ReplyFormatError, type CallUsage, type Gate, type ProviderCall } from './providers/types';
 import { RateLimiter } from './rate-limit';
 import { engineForScene, type EffectiveSettings } from './rules';
 import { HealthTracker, isKeyFailure, keyId, resolveEngine, targetId, type EngineTarget } from './router';
@@ -78,18 +78,35 @@ export function chunkTexts(texts: string[], maxChars: number, maxItems: number):
   return batches;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new CancelledError());
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(new CancelledError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
+}
 
 /** One request, tried again after a passing failure. Each try waits for its own turn. */
-async function withRetry<T>(tryOnce: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+async function withRetry<T>(tryOnce: () => Promise<T>, signal?: AbortSignal, canSwitchKey = false): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     if (signal?.aborted) throw new CancelledError();
     try {
       return await tryOnce();
     } catch (error) {
-      const retryable = error instanceof ProviderError && error.retryable;
-      if (!retryable || attempt >= MAX_ATTEMPTS) throw error;
-      await sleep(800 * attempt);
+      if (!(error instanceof ProviderError) || error instanceof IncompleteStreamError || !error.retryable ||
+          attempt >= MAX_ATTEMPTS) throw error;
+      if (error.status === 429 && canSwitchKey) throw error;
+      // Respect short backoffs. Surface longer limits rather than keeping
+      // a stale page in the queue or sending before Retry-After allows it.
+      if ((error.retryAfterMs ?? 0) > 30_000) throw error;
+      await sleep(Math.max(800 * attempt, error.retryAfterMs ?? 0), signal);
     }
   }
 }
@@ -155,7 +172,7 @@ export class TranslationService {
     let sentAt: number | undefined;
     // A try again waits its turn like any other request, so it keeps to the provider's limits
     // and holds no place in line while it waits to be made. Counted when it actually goes.
-    const gate: Gate = (send) =>
+    const gateFor = (canSwitchKey: boolean): Gate => (send) =>
       withRetry(
         () =>
           limiter.run(async () => {
@@ -174,11 +191,13 @@ export class TranslationService {
             }
           }, control.signal),
         control.signal,
+        canSwitchKey,
       );
     const report = (used: CallUsage) => log({ ...used, at: sentAt });
     let lastError: unknown;
-    for (const apiKey of keys) {
+    for (const [index, apiKey] of keys.entries()) {
       try {
+        const gate = gateFor(index + 1 < keys.length);
         return await run({ provider, modelId, model, apiKey, gate, report });
       } catch (error) {
         lastError = error;
@@ -466,6 +485,7 @@ export class TranslationService {
 
   /** The text in an image, translated by the model chosen for images; empty when there is none. */
   async translateImage(src: string, settings: EffectiveSettings, options: { targetLang?: string; engine?: string }, given: Control = {}): Promise<string> {
+    if (!settings.imageEngine) throw new CancelledError();
     const images = this.images;
     const control: Control = { ...given, stage: 'image' };
     const target = getLanguage(options.targetLang ?? settings.targetLang);
@@ -473,6 +493,9 @@ export class TranslationService {
     const engine = resolveEngine(settings, ref);
     const targets = engine.targets.filter(({ provider }) => readsImages(provider));
     if (targets.length === 0) throw new ProviderError(t('这个翻译服务不能翻译图片，请在设置里换一个'), false);
+    // A URL may require a credentialed read. Check the originating
+    // frame and image before fetching it, not only before model dispatch.
+    if (control.signal?.aborted || (control.validate && !await control.validate())) throw new CancelledError();
     // An HTTP address can serve different pixels. A data URL already identifies its bytes.
     const loaded = src.startsWith('data:') ? null : await loadImage(src, control.signal);
     const identity = loaded ? loaded.mime + ',' + loaded.base64 : src;
@@ -486,6 +509,7 @@ export class TranslationService {
     const translation = await this.onEngine(ref, targets, engine.strategy, (engineTarget) =>
       this.onTarget(engineTarget, (call) => translateImage(call, { image, target }), control),
     );
+    if (control.signal?.aborted || (control.validate && !await control.validate())) throw new CancelledError();
     if (images.size >= IMAGE_CACHE_LIMIT) images.delete(images.keys().next().value!);
     images.set(key, translation);
     return translation;

@@ -1,6 +1,7 @@
 import { h } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { appearanceCss } from '@/content/styles';
+import { TRANSLATION_TAG } from '@/content/model';
+import { adaptTranslationSelectors, appearanceCss } from '@/content/styles';
 import { DISPLAY_STYLE_LABELS, type DisplayStyle } from '@/lib/settings';
 import { Card, Field, NumberInput, PageHead, TextArea } from '@/ui/components';
 import type { PageProps } from './shared';
@@ -10,7 +11,7 @@ const SOURCE: Text = 'The quick brown fox jumps over the lazy dog.';
 const TRANSLATION: Text = '敏捷的棕色狐狸跳过了那只懒狗。';
 
 function Sample({ style, id }: { style: DisplayStyle; id?: string }) {
-  return h('pt-translation', { id, 'data-pt-style': style }, t(TRANSLATION));
+  return h(TRANSLATION_TAG, { id, 'data-pt-style': style }, t(TRANSLATION));
 }
 
 /** Applies the same CSS the page will get, so the preview cannot drift from the real thing. */
@@ -19,6 +20,7 @@ function usePreviewCss(css: string) {
   useEffect(() => {
     ref.current ??= document.head.appendChild(document.createElement('style'));
     ref.current.textContent = css;
+    adaptTranslationSelectors(ref.current);
     return () => {
       ref.current?.remove();
       ref.current = null;

@@ -1,8 +1,8 @@
 import { isControlLabel, isReaderLabel, isTranslatableText } from '../lib/text-filter';
 import { TRANSLATION_TAG, isShortLabel, type Host, type Part, type Passage, type SourceText } from './model';
-import { OVERLAY_TAG } from './overlay';
-import { concealedByStyle, CONTROL_SELECTOR, masked, SCREEN_READER_ONLY } from './source-policy';
-import { parentAcross } from './player-boundary';
+import { componentRoot, OVERLAY_TAG } from './overlay';
+import { concealedByStyle, concealedText, CONTROL_SELECTOR, masked, SCREEN_READER_ONLY, visible } from './source-policy';
+import { parentAcross, renderedIn } from './player-boundary';
 
 export interface SegmenterPolicy {
   /** Subtree never touched: players, site exclusions. */
@@ -16,7 +16,7 @@ export interface SegmenterPolicy {
   /** A display:none element was skipped and may be shown later. */
   hidden(element: Element): void;
   /** An element was skipped for its visibility and may be seen later. */
-  invisible(element: Element, waitForFont?: boolean): void;
+  invisible(element: Element, waitForText?: boolean): void;
   shadow(root: ShadowRoot): void;
   pendingComponent?(host: Element, inline: boolean): void;
   /** Keep a newly revealed wrapper's translation inside its visibility boundary. */
@@ -39,7 +39,9 @@ export interface Segmenter {
   canScan(host: Host, explicit?: boolean, ownText?: Text): boolean;
   /** The host's own passages. With descend, also the hosts to read next: its open shadow root (after
       policy.shadow(root)) first, then nested hosts in document order. */
-  read(host: Host, descend: boolean): { passages: Passage[]; children: Host[] };
+  read(host: Host, descend: boolean, copied?: ReadonlySet<Element>): { passages: Passage[]; children: Host[] };
+  /** Whether every previously copied node is still eligible for local display. */
+  copiesVisible(passage: Passage): boolean;
   /** An element whose box shows where the passage is, for viewport observation. */
   anchorOf(passage: Passage): Element | null;
 }
@@ -340,13 +342,12 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
 
   // A projected text node inherits from the slot, not its light-DOM parent.
   // The slot itself is deliberately skipped by classify() while occupied.
-  function zeroFont(node: Text | Element, parent: Info): boolean {
-    const slot = node.assignedSlot;
-    // A frame skipped by the article finder has no cached style. Its own text
-    // still needs a visibility check when selected explicitly.
-    if (!slot && parent.style) return parent.style.fontSize === '0px';
-    const owner = slot ?? parentAcross(node);
-    return !!owner && getComputedStyle(owner).fontSize === '0px';
+  // A frame skipped by the article finder may have no cached style.
+  // Its own text must also be checked when selected explicitly.
+  function invisibleText(node: Text, parent: Info): boolean {
+    const owner = node.assignedSlot ?? parentAcross(node);
+    if (!owner) return false;
+    return concealedText(owner, !node.assignedSlot && parent.style ? parent.style : getComputedStyle(owner));
   }
 
   // Re-evaluate the site's text even while our previous bilingual result
@@ -392,7 +393,12 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       let own = element.shadowRoot !== null || (info.display === 'contents' && !!policy.revealedWrapper?.(element));
       if (!own && parent && info.style?.fontSize !== '0px') {
         const outer = classify(parent);
-        if (zeroFont(element, outer)) own = !outer.style || !(outer.joinedRuns ??= joinedRuns(parent));
+        const style = element.assignedSlot ? getComputedStyle(element.assignedSlot) : outer.style ?? getComputedStyle(parent);
+        if (style.fontSize === '0px') own = !outer.style || !(outer.joinedRuns ??= joinedRuns(parent));
+        // A visible child inside a transparent wrapper has its own paint
+        // context. A translation next to that child would inherit the mask.
+        else if (info.style && concealedText(element.assignedSlot ?? parent, style) &&
+                 !concealedText(element, info.style)) own = !(outer.joinedRuns ??= splitLetters(parent));
       }
       for (let child = element.firstElementChild; child && !own; child = child.nextElementSibling) {
         own = divides(child, classify(child));
@@ -478,7 +484,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   function addText(node: Text, parent: Info): void {
     const data = policy.readText(node);
     if (data === '') return;
-    if (zeroFont(node, parent)) {
+    if (invisibleText(node, parent)) {
       const owner = node.assignedSlot ?? parentAcross(node);
       if (owner && data.trim()) policy.invisible(owner, true);
       return;
@@ -520,7 +526,8 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       info.style !== null && KEEPS_NEWLINES.test(info.style.getPropertyValue('white-space-collapse')));
   }
 
-  function addAtom(element: Element, words: string, media: boolean): void {
+  function addAtom(element: Element, words: string, media: boolean, copyNodes?: ReadonlySet<Node>,
+                   copyRoots?: ReadonlySet<ShadowRoot>): void {
     if (live >= MAX_PARTS) {
       // Never fall back to unescaped, verbatim page content. An omitted
       // code/opt-out token would also change the meaning of the sentence.
@@ -529,7 +536,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
     if (words !== '') standApart(words);
     settlePayload();
-    slots.push({ part: { element, atom: true, media, words }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
+    slots.push({ part: { element, atom: true, media, words, copyNodes, copyRoots }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
     live++;
     content++;
     spaced = false;
@@ -542,11 +549,62 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     else addAtom(image, '', (image.height || image.naturalHeight) > ICON_HEIGHT);
   }
 
-  function wordsOf(element: Element): string {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  // A token is local-only, but a deep clone loses site IDs and their
+  // hiding rules. Use the same visible subset for the reader and the copy.
+  function localContents(element: Element, formula: boolean) {
+    const copyNodes = new Set<Node>();
+    let copyRoots: Set<ShadowRoot> | undefined;
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node => {
+      const parent = node.parentElement;
+      // A clone loses a component's shadow tree. Never turn unprojected
+      // light DOM or the hidden body of closed details into visible words.
+      const root = parent instanceof HTMLElement && componentRoot(parent);
+      if (root) {
+        (copyRoots ??= new Set()).add(root);
+        const slot = (node as Text | Element).assignedSlot;
+        if (!slot) return NodeFilter.FILTER_REJECT;
+        // A projected child can have visible glyphs but no visible path
+        // through the slot. That path disappears on a light-DOM copy.
+        for (let at: Element | null = slot; at && at !== parent; at = renderedIn(at)) {
+          if (at instanceof HTMLSlotElement) {
+            const scope = at.getRootNode();
+            if (scope instanceof ShadowRoot) copyRoots.add(scope);
+          }
+          if (policy.excluded(at) || !visible(at) || SCREEN_READER_ONLY.test(at.getAttribute('class') ?? '')) {
+            return NodeFilter.FILTER_REJECT;
+          }
+        }
+      }
+      if (parent?.localName === 'details' && !parent.hasAttribute('open') &&
+          parent.querySelector(':scope > summary') !== node) return NodeFilter.FILTER_REJECT;
+      if (node instanceof Element) {
+        const info = classify(node);
+        // Formula renderers often hide the visual branch from assistive
+        // technology. Keep the painted structure, still checking every
+        // descendant for actual CSS masks, hidden attributes and exclusions.
+        const visualMath = formula && (info.kind === ATOM ||
+          (info === A_VOID && node.localName === 'svg') ||
+          ((info === HIDDEN_VOID || info === HIDDEN_WALL) && parent === element &&
+            node.matches('.katex-html,mjx-math')));
+        if (!visualMath && info.kind !== INLINE && info.kind !== BLOCK && info.kind !== WORDS &&
+            info.kind !== IMAGE && info.kind !== BREAK) return NodeFilter.FILTER_REJECT;
+      } else if (node instanceof Text && invisibleText(node, classify(node.parentElement!))) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    });
     let words = '';
-    while (walker.nextNode()) words += policy.readText(walker.currentNode as Text);
-    return words.replace(COLLAPSIBLE_RUN, ' ').trim();
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      copyNodes.add(node);
+      if (!formula && node instanceof Text) words += policy.readText(node);
+    }
+    return { words: words.replace(COLLAPSIBLE_RUN, ' ').trim(), copyNodes, copyRoots };
+  }
+
+  function addVerbatim(element: Element, formula = false): void {
+    const { words, copyNodes, copyRoots } = localContents(element, formula);
+    addAtom(element, words, false, copyNodes, copyRoots);
   }
 
   function look(info: Info, style: CSSStyleDeclaration): string {
@@ -607,17 +665,23 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   }
 
   /** Reads an element that flows within the text. */
-  function flow(element: Element, info: Info, parent: Info, letter = false): void {
+  function flow(element: Element, info: Info, parent: Info, letter: boolean, copied?: ReadonlySet<Element>): void {
     switch (info.kind) {
+      case SKIP:
+        // An existing local placeholder can lose all its ink. Keep its
+        // position in the translated sentence without reading any hidden
+        // children or requesting the same sentence without the marker.
+        if (copied?.has(element)) addAtom(element, '', false, new Set());
+        return;
       case VOID:
         decoration = true;
         return;
       case BREAK:
         return gap(NEWLINE);
       case ATOM:
-        return addAtom(element, '', false);
+        return addVerbatim(element, true);
       case WORDS:
-        return addAtom(element, wordsOf(element), false);
+        return addVerbatim(element);
       case IMAGE:
         return addImage(element as HTMLImageElement);
       case INLINE:
@@ -640,7 +704,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     const letters = !letter && element.childElementCount >= 3 && splitLetters(element);
     for (let node = element.firstChild; node; node = node.nextSibling) {
       if (node.nodeType === Node.TEXT_NODE) addText(node as Text, info);
-      else if (node.nodeType === Node.ELEMENT_NODE) flow(node as Element, classify(node as Element), info, letters);
+      else if (node.nodeType === Node.ELEMENT_NODE) flow(node as Element, classify(node as Element), info, letters, copied);
     }
     if (group) {
       if (text.length > before) {
@@ -778,7 +842,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
 
     canScan(host, explicit = false, ownText) {
       if (!host.isConnected) return false;
-      if (ownText && zeroFont(ownText, classify(host instanceof ShadowRoot ? host.host : host))) return false;
+      if (ownText && invisibleText(ownText, classify(host instanceof ShadowRoot ? host.host : host))) return false;
       if (host.nodeType === Node.ELEMENT_NODE) {
         const info = classify(host as Element);
         if (info.kind !== BLOCK && info.kind !== INLINE && !(explicit && info === SKIPPED_FRAME)) return false;
@@ -803,7 +867,18 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
       return allowed || (!explicit && policy.contentOnly() && inHeaderIntro(host));
     },
 
-    read(host, descend) {
+    copiesVisible(passage) {
+      for (const part of passage.parts.values()) {
+        if (!part.copyNodes?.size) continue;
+        const { kind } = classify(part.element);
+        if (kind !== WORDS && kind !== ATOM) return false;
+        const current = localContents(part.element, kind === ATOM).copyNodes;
+        for (const node of part.copyNodes) if (!current.has(node)) return false;
+      }
+      return true;
+    },
+
+    read(host, descend, copied) {
       const passages: Passage[] = [];
       const children: Host[] = [];
       const element = host.nodeType === Node.ELEMENT_NODE ? (host as Element) : null;
@@ -837,7 +912,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
             if (descend && child.kind !== WALL) children.push(node as Element);
             if (descend && child === SKIPPED_FRAME) children.push(...headerIntro(node as Element));
           } else {
-            flow(node as Element, child, info, letters);
+            flow(node as Element, child, info, letters, copied);
           }
         }
         if (content > before) {

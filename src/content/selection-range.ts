@@ -4,6 +4,27 @@ export function selectionFor(node: Node): Selection | null {
   return root.getSelection?.() ?? document.getSelection?.();
 }
 
+/** A selection inside a non-focusable shadow article is collapsed *at*
+ * its host in the outer document. Follow only this indicated chain of
+ * open hosts, and only while the browser reports exactly the same text. */
+export function renderedSelection(node: Node): Selection | null {
+  let selection = selectionFor(node);
+  if (!selection?.isCollapsed || !selection.rangeCount) return selection;
+  const text = selection.toString();
+  if (!text) return selection;
+  while (selection.isCollapsed && selection.rangeCount === 1) {
+    const { startContainer, startOffset } = selection.getRangeAt(0);
+    const host = startContainer.childNodes[startOffset];
+    const root = host instanceof Element ? host.shadowRoot : null;
+    if (!root?.isConnected) break;
+    const inner = selectionFor(root);
+    if (!inner || inner === selection || inner.rangeCount !== 1 ||
+        inner.getRangeAt(0).commonAncestorContainer.getRootNode() !== root || inner.toString() !== text) break;
+    selection = inner;
+  }
+  return selection;
+}
+
 /** Nonblank text covered by a selection. A triple-click often ends at offset zero of the next paragraph. */
 export function textNodesIn(range: Range): Text[] {
   const root = range.commonAncestorContainer;

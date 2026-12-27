@@ -79,6 +79,7 @@ async function sendIndex(call: ProviderCall, messages: { role: 'system' | 'user'
   // changed in the meantime still has to authorize the actual network call.
   const reply = await withIndexRoute(url => requestChat({
     url, streamKey: 'builtin:index-translate', label, timeoutSec: provider.timeoutSec, gate: call.gate,
+    image: Array.isArray(messages.at(-1)?.content),
     init: stream => ({
       method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },

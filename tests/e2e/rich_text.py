@@ -43,7 +43,7 @@ def group_rich(env):
         link.addEventListener('click',ev=>{ev.preventDefault();hits++});
     }""")
     env.set_active(page, True)
-    page.wait_for_function("document.getElementById('footer').textContent.includes('译:') && !document.querySelector('pt-spinner')", timeout=6000)
+    page.wait_for_function("document.getElementById('footer').textContent.includes('译:') && !document.querySelector('ptspinner')", timeout=6000)
     page.wait_for_timeout(350)
     e.check("只改文字，保留链接身份、地址和唯一点击目标", page.evaluate("""() =>
         document.querySelectorAll('#action a').length===1 && document.querySelector('#action a')===link &&
@@ -65,11 +65,11 @@ def group_rich(env):
     e.check("链接只改目标时原位译文与新目标兼容", page.evaluate(
         "link===document.querySelector('#action a') && link.textContent==='第一章' && link.hash==='#other'"))
     env.patch(displayMode='bilingual')
-    page.wait_for_selector("#action pt-translation",timeout=4000)
-    e.check("双语中的链接使用新目标",page.locator("#action pt-translation a").get_attribute('href')=='#other')
+    page.wait_for_selector("#action pttranslation",timeout=4000)
+    e.check("双语中的链接使用新目标",page.locator("#action pttranslation a").get_attribute('href')=='#other')
     e.check("链接只换地址不额外请求", not e.translate_requests(mark))
     env.patch(displayMode='translationOnly')
-    page.wait_for_function("!document.querySelector('#action pt-translation')",timeout=4500)
+    page.wait_for_function("!document.querySelector('#action pttranslation')",timeout=4500)
     env.set_active(page,False)
     page.wait_for_function("document.getElementById('footer').textContent==='End of the document.'",timeout=5000)
     e.check("富文本完整还原且未替换原链接",page.evaluate("""() =>

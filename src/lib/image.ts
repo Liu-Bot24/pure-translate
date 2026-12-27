@@ -50,6 +50,10 @@ export async function loadImage(src: string, signal?: AbortSignal): Promise<Imag
   bitmap.close();
   // Screenshots come as PNG and keep their small text sharp that way; photos are smaller as JPEG.
   const mime = blob.type === 'image/png' ? 'image/png' : 'image/jpeg';
-  const drawn = await canvas.convertToBlob(mime === 'image/png' ? { type: mime } : { type: mime, quality: 0.9 });
-  return { mime, base64: base64(new Uint8Array(await drawn.arrayBuffer())) };
+  let drawn = await canvas.convertToBlob(mime === 'image/png' ? { type: mime } : { type: mime, quality: 0.9 });
+  // Only recompress when the original encoding exceeded the limit. The
+  // canvas already includes the white background used for transparency.
+  if (drawn.size > MAX_BYTES) drawn = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.82 });
+  if (drawn.size > MAX_BYTES) throw new ProviderError(t('图片太大，无法翻译'), false);
+  return { mime: drawn.type, base64: base64(new Uint8Array(await drawn.arrayBuffer())) };
 }

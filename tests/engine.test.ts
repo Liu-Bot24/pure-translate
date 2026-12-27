@@ -137,6 +137,38 @@ describe('site rules', () => {
     expect(urlMatches('https://example.com/blog', 'example.com/docs/*')).toBe(false);
     expect(urlMatches('https://example.com/docs/x', 'https://example.com/docs/*')).toBe(true);
     expect(urlMatches('http://example.com/docs/x', 'https://example.com/docs/*')).toBe(false);
+    expect(urlMatches('http://localhost:3000/docs/x', 'localhost:3000')).toBe(true);
+    expect(urlMatches('http://localhost:3001/docs/x', 'localhost:3000')).toBe(false);
+    expect(urlMatches('https://example.com/docs?q=cat', 'example.com:443/docs?q=cat')).toBe(true);
+    expect(urlMatches('https://example.com/docs?q=dog', 'example.com/docs?q=cat')).toBe(false);
+    expect(urlMatches('https://example.com:444/docs?q=cat', 'example.com:443/docs?q=cat')).toBe(false);
+    expect(urlMatches('https://www.example.com/docs?q=cat#top', 'example.com/docs?q=*')).toBe(true);
+    expect(urlMatches('https://evil-example.com:80/', 'example.com:80')).toBe(false);
+    expect(urlMatches('https://example.com:4012/search?project=private', 'example.com/search')).toBe(true);
+    expect(urlMatches('https://example.com/?utm=1#/inbox?tab=1', 'example.com/#/inbox?tab=1')).toBe(true);
+    expect(urlMatches('https://example.com/?utm=1#/inbox?tab=1', 'example.com/?utm=2#/inbox?tab=1')).toBe(false);
+    expect(urlMatches('https://example.com/?utm=1#/inbox?tab=1', 'https://example.com/#/inbox?tab=1')).toBe(true);
+    expect(urlMatches('http://localhost:3000/docs?q=a', 'http://localhost:3000/docs')).toBe(true);
+    expect(urlMatches('http://localhost:3001/docs?q=a', 'http://localhost:3000/docs')).toBe(false);
+    expect(urlMatches('https://example.com/docs?a=X#top', 'https://example.com/docs?a=x')).toBe(true);
+  });
+
+  it('applies an explicit HTTP(S) default port after browser URL normalization', () => {
+    for (const [protocol, port] of [['https', '443'], ['http', '80']]) {
+      const host = `${protocol}://scope.example`;
+      const rule = `${host}:${port}/inbox`;
+      expect(urlMatches(host + '/inbox?tab=1#private', rule)).toBe(true);
+      expect(urlMatches(host + '/inbox?tab=1#private', rule + '#private')).toBe(true);
+      expect(urlMatches(host + '/inbox?tab=1#private', rule + '?tab=*')).toBe(true);
+      expect(urlMatches(host + '/inbox?tab=2', rule + '?tab=1')).toBe(false);
+      expect(urlMatches(host + '/inbox', `${protocol}://*.example:${port}/*`)).toBe(true);
+      expect(urlMatches(host + ':444/inbox', rule)).toBe(false);
+      expect(urlMatches(host + '.other/inbox', rule)).toBe(false);
+      expect(urlMatches(host + '/other', rule)).toBe(false);
+    }
+    expect(urlMatches('http://scope.example/inbox', 'https://scope.example:443/inbox')).toBe(false);
+    expect(urlMatches('https://scope.example/inbox', 'https://scope.example:80/inbox')).toBe(false);
+    expect(urlMatches('https://scope.example:445/inbox', 'https://scope.example:444/inbox')).toBe(false);
   });
 
   it('applies the first enabled match and only what it sets', () => {
@@ -237,6 +269,21 @@ describe('the switch for translating a site automatically', () => {
 
   it('turns a site on that was never to be translated', () => {
     expect(starts(flip(withLists({ neverSites: ['example.com'] }), true))).toBe(true);
+  });
+
+  it('keeps an explicit off switch for rules with fragment and query delimiters', () => {
+    for (const [match,address] of [
+      ['news.example.com/today?source=https://example.org','https://news.example.com/today?source=https://example.org'],
+      ['https://news.example.com#private','https://news.example.com/#private'],
+      ['https://news.example.com?q=1','https://news.example.com/?q=1'],
+    ] as const) {
+      const rule={ id:'local',name:'local',matches:[match],action:'always',enabled:true,overrides:{},include:'',exclude:'',css:'',hideFloating:false };
+      const settings=withLists({rules:[rule] as Settings['rules']});
+      expect(starts(settings,'en',address)).toBe(true);
+      const off=flip(settings,false,address);
+      expect(off.neverSites).toEqual(['=news.example.com']);
+      expect(starts(off,'en',address)).toBe(false);
+    }
   });
 
   it('changes the rule where a rule decides', () => {

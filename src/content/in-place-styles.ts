@@ -1,14 +1,15 @@
 import type { Appearance, Output } from './presenter';
+import { INK } from './translation-ink';
+import { renderedIn } from './player-boundary';
 
 export const RENDER = 'data-pt-render';
 export const SIZE = 'data-pt-size';
-export const FRAGMENT = 'pure-translate-fragment';
 
 export interface Decoration {
   host: HTMLElement;
   marker: string;
   size: string | null;
-  originalSize: number;
+  ratio: number;
 }
 
 /** Only style a complete passage. An input between two sentences must never inherit the
@@ -16,8 +17,6 @@ export interface Decoration {
 export class InPlaceStyles {
   private readonly applied = new WeakMap<Output, Decoration>();
   private readonly owners = new WeakMap<Element, Output>();
-  private readonly fragments = new WeakMap<Output, Range[]>();
-  private highlight?: Highlight;
 
   hasDecoration(output: Output) {
     return this.applied.has(output);
@@ -32,7 +31,7 @@ export class InPlaceStyles {
     const tokens = ['v1', look.style];
     if (look.language.rtl) tokens.push('rtl');
     let size: string | null = null;
-    let originalSize = 0;
+    let ratio = 0;
     if ((!sameLine && (look.style === 'border' || look.style === 'card')) || look.fontScale !== 100) {
       const style = getComputedStyle(host);
       const map = host.computedStyleMap?.();
@@ -43,40 +42,29 @@ export class InPlaceStyles {
           (style.paddingInlineStart === '0px' && style.boxShadow === 'none' && style.backgroundImage === 'none'))) {
         tokens.push('box');
       }
-      // An explicit em/ch/lh constraint would follow our font size. Keep the site's
-      // measure in that case instead of freezing it as a pixel width.
+      // Avoid resizing boxes whose width depends on their font. Scale
+      // inherited text relatively so that a parent can still hide it.
       if (look.fontScale !== 100 && free && style.maxWidth === 'none' && String(map?.get('width')) === 'auto' &&
           (!host.hasAttribute(SIZE) || prior?.size === host.getAttribute(SIZE))) {
-        originalSize = prior?.originalSize || parseFloat(style.fontSize);
-        if (originalSize > 0) size = String(originalSize * look.fontScale / 100);
+        // A default h1 starts at 2em. Scale its own measure rather than
+        // shrinking it to the body size. Keep the ratio across style cycles.
+        const parent = renderedIn(host);
+        const inherited = parent && parseFloat(getComputedStyle(parent).fontSize);
+        if (inherited && inherited > 0) {
+          ratio = prior?.ratio || parseFloat(style.fontSize) / inherited;
+          if (ratio > 0 && Number.isFinite(ratio)) size = `${ratio * look.fontScale}%`;
+        }
       }
     }
     if (look.style === 'plain' && !look.color && !size && !look.language.rtl && !look.custom) return null;
-    return { host, marker: tokens.join(' '), size, originalSize };
+    return { host, marker: tokens.join(' '), size, ratio };
   }
 
-  apply(output: Output, decoration: Decoration | null, look: Appearance) {
+  apply(output: Output, decoration: Decoration | null) {
     const prior = this.applied.get(output);
     if (prior && prior.host === decoration?.host && prior.marker === decoration.marker && prior.size === decoration.size) return;
     this.remove(output);
-    if (!decoration) {
-      // Only the words, not the icon, input or neighbouring sentence. If a site
-      // already owns this highlight name, leave its registration alone.
-      if (!output.passage.fillsHost && (look.color || ['underline', 'dashed', 'wavy', 'highlight'].includes(look.style)) &&
-          typeof Highlight !== 'undefined' && CSS.highlights && (!CSS.highlights.has(FRAGMENT) ||
-            CSS.highlights.get(FRAGMENT) === this.highlight)) {
-        this.highlight ??= new Highlight();
-        const ranges = output.passage.sources.map(({ node }) => {
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          this.highlight!.add(range);
-          return range;
-        });
-        this.fragments.set(output, ranges);
-        if (!CSS.highlights.has(FRAGMENT)) CSS.highlights.set(FRAGMENT, this.highlight);
-      }
-      return;
-    }
+    if (!decoration) return;
     const { host, marker, size } = decoration;
     if (host.hasAttribute(RENDER)) return;
     this.applied.set(output, decoration);
@@ -86,12 +74,6 @@ export class InPlaceStyles {
   }
 
   remove(output: Output) {
-    const ranges = this.fragments.get(output);
-    if (ranges && this.highlight) {
-      for (const range of ranges) this.highlight.delete(range);
-      this.fragments.delete(output);
-      if (!this.highlight.size && CSS.highlights.get(FRAGMENT) === this.highlight) CSS.highlights.delete(FRAGMENT);
-    }
     const prior = this.applied.get(output);
     if (!prior) return;
     const { host, marker, size } = prior;
@@ -105,5 +87,6 @@ export class InPlaceStyles {
     if (this.owners.has(element) || !element.getAttribute(RENDER)?.startsWith('v1 ')) return;
     element.removeAttribute(RENDER);
     element.removeAttribute(SIZE);
+    element.removeAttribute(INK);
   }
 }

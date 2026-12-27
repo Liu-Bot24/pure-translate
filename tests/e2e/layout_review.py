@@ -44,21 +44,21 @@ def group_layout_review(env):
     try:
         run_e2e.delays["translate"] = 0.7
         env.set_active(page, True)
-        page.wait_for_selector("#row pt-spinner", timeout=4000)
+        page.wait_for_selector("#row ptspinner", timeout=4000)
         check("等待翻译时不切换标题布局", page.evaluate("""() =>
             getComputedStyle(document.querySelector('#row')).flexWrap === 'nowrap' &&
             !document.querySelector('[data-pt-row]')"""))
     finally:
         run_e2e.delays["translate"] = delay
     page.wait_for_function("""() => [...document.querySelectorAll('main > *')].every(h =>
-        h.querySelector(':scope > pt-translation')?.textContent) && !document.querySelector('pt-spinner')""", timeout=8000)
+        h.querySelector(':scope > pttranslation')?.textContent) && !document.querySelector('ptspinner')""", timeout=8000)
 
     def check_rows(width):
         page.set_viewport_size({"width": width, "height": 1100})
         for selector in ("#row", "#grid", "#grid-short", "#grid-auto"):
             visible = page.eval_on_selector(selector, """host => {
                 const box = host.getBoundingClientRect();
-                const output = host.querySelector('pt-translation');
+                const output = host.querySelector('pttranslation');
                 const source = [...host.childNodes].find(n => n.nodeType === Node.TEXT_NODE);
                 const range = document.createRange();
                 range.selectNodeContents(source);
@@ -81,7 +81,7 @@ def group_layout_review(env):
           page.evaluate("""() => [...document.querySelectorAll('h1:not(#row), #placed')].every(h =>
               getComputedStyle(h).flexWrap === 'nowrap' && !h.querySelector('[data-pt-row]'))"""))
     check("自定义译文色可覆盖宿主透明填充，同时保留内嵌链接色",
-          page.eval_on_selector("#gradient pt-translation", """t =>
+          page.eval_on_selector("#gradient pttranslation", """t =>
               getComputedStyle(t).webkitTextFillColor === 'rgb(25, 100, 40)' &&
               getComputedStyle(t.querySelector('a')).webkitTextFillColor === 'rgb(0, 0, 255)'"""))
 
@@ -96,7 +96,7 @@ def group_layout_review(env):
                   t.left >= icon.right && t.top < icon.bottom && t.right <= h.getBoundingClientRect().right + 1;
           }"""))
     env.patch(displayMode="bilingual", displayStyle="card", fontScale=125)
-    page.wait_for_selector('#row pt-translation[data-pt-style="card"]', timeout=4000)
+    page.wait_for_selector('#row pttranslation[data-pt-style="card"]', timeout=4000)
     check_rows(360)
     check("页面插入新子项时立即停止强制换行", page.evaluate("""() => {
         const row = document.querySelector('#row');
@@ -108,7 +108,7 @@ def group_layout_review(env):
         return wrap === 'nowrap';
     }"""))
     env.set_active(page, False)
-    page.wait_for_selector("pt-translation", state="detached", timeout=4000)
+    page.wait_for_selector("pttranslation", state="detached", timeout=4000)
     check("切换样式并还原后，标题的结构、属性与换行规则恢复",
           page.evaluate("""() => original.isEqualNode(document.querySelector('main')) &&
               getComputedStyle(document.querySelector('#row')).flexWrap === 'nowrap'"""))
@@ -133,7 +133,7 @@ def check_paragraph_width(env):
 
     def widths():
         return page.eval_on_selector("#intro", """p => {
-            const t = p.querySelector('pt-translation');
+            const t = p.querySelector('pttranslation');
             const r = document.createRange();
             r.selectNodeContents(t || p);
             const lines = new Set([...r.getClientRects()].filter(x => x.width > 0).map(x => Math.round(x.top)));
@@ -145,7 +145,7 @@ def check_paragraph_width(env):
         page.set_viewport_size({"width": w, "height": 900})
         sizes[w] = widths()
     env.set_active(page, True)
-    page.wait_for_function("document.querySelector('#intro').firstChild.data.startsWith('译:') && !document.querySelector('pt-spinner')")
+    page.wait_for_function("document.querySelector('#intro').firstChild.data.startsWith('译:') && !document.querySelector('ptspinner')")
     for w in (1400, 680, 1400):
         page.set_viewport_size({"width": w, "height": 900})
         actual = widths()
@@ -157,11 +157,11 @@ def check_paragraph_width(env):
     run_e2e.check("含链接的段落保留原文和链接",
                   page.eval_on_selector("#rich", "p => p.firstChild.data === 'More ' && p.querySelector('a').textContent === 'information'"))
     env.patch(displayMode="bilingual")
-    page.wait_for_selector("#normal pt-translation")
+    page.wait_for_selector("#normal pttranslation")
     run_e2e.check("双语模式下段落原文与译文均存在",
-                  page.eval_on_selector("#intro", "p => !!p.firstChild.data && !!p.querySelector('pt-translation')"))
+                  page.eval_on_selector("#intro", "p => !!p.firstChild.data && !!p.querySelector('pttranslation')"))
     env.patch(displayMode="translationOnly", fontScale=125)
-    page.wait_for_selector("#normal pt-translation", state="detached")
+    page.wait_for_selector("#normal pttranslation", state="detached")
     run_e2e.check("普通正文应用 125% 字号", page.eval_on_selector("#normal","p=>getComputedStyle(p).fontSize==='20px'"))
     run_e2e.check("放大译文字号不改变原文容器宽度", widths()[0] == sizes[1400][0])
     page.evaluate("""() => {

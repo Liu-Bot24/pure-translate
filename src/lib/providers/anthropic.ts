@@ -1,6 +1,6 @@
 import { parseHeaders } from '../settings';
 import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction, type ChatFunction } from './llm';
-import { count, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
+import { count, ProviderError, requestJson, providerUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
 import { requestChat, streamError, type ChatReply } from './chat-request';
 
@@ -92,9 +92,10 @@ async function sendAnthropic(call: ProviderCall, system: string, user: unknown):
   const { temperature, topP, maxTokens, extraBody } = chatParams(call);
   const label = call.provider.name;
   const reply = await requestChat({
-    url: `${trimUrl(call.provider.baseUrl)}/messages`,
+    url: providerUrl(call.provider.baseUrl, '/messages'),
     label,
     timeoutSec: call.provider.timeoutSec,
+    image: Array.isArray(user),
     gate: call.gate,
     init: (stream) => ({
       method: 'POST',
@@ -119,7 +120,7 @@ async function sendAnthropic(call: ProviderCall, system: string, user: unknown):
 
 export async function listAnthropicModels(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Promise<string[]> {
   const data = (await requestJson(
-    `${trimUrl(call.provider.baseUrl)}/models?limit=1000`,
+    providerUrl(call.provider.baseUrl, '/messages', true),
     { headers: headers(call) },
     call.provider.name,
     call.provider.timeoutSec,

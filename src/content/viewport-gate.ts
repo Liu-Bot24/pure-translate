@@ -1,3 +1,5 @@
+import { composedContains, parentAcross } from './player-boundary';
+
 export interface ViewportGate {
   /** Report target once when it comes within marginPx above/below the viewport. */
   wait(target: Element): void;
@@ -101,7 +103,7 @@ export function createViewportGate(options: {
     }
   }, settings);
   // An element which becomes display:contents has no intersection of its
-  // own. A disclosure can change its state one or two levels up. Keep
+  // own. A disclosure can change several levels up, including on a shadow host. Keep
   // the reverse lookup local to hidden wrappers, never rescan the page.
   const byParent = new Map<Element, Set<Element>>();
   const parentsOf = new Map<Element, Element[]>();
@@ -111,7 +113,7 @@ export function createViewportGate(options: {
     for (const { target } of records) {
       if (!(target instanceof Element) || !target.isConnected) continue;
       if (concealed.has(target)) changed.add(target);
-      for (const child of byParent.get(target) ?? []) if (target.contains(child)) changed.add(child);
+      for (const child of byParent.get(target) ?? []) if (composedContains(target, child)) changed.add(child);
     }
     const revealed = [...changed].filter(el => getComputedStyle(el).display === 'contents' && !el.hasAttribute('hidden'));
     for (const el of revealed) drop(el);
@@ -370,7 +372,7 @@ export function createViewportGate(options: {
       if (!concealed.has(element) && element.childNodes.length) {
         contents.observe(element, visibilityAttributes);
         const parents: Element[] = [];
-        for (let at = element.parentElement; at && parents.length < 2; at = at.parentElement) {
+        for (let at = parentAcross(element); at && parents.length < 8; at = parentAcross(at)) {
           if (parents.length && (at === document.body || at === document.documentElement)) break;
           let siblings = byParent.get(at);
           if (!siblings) {

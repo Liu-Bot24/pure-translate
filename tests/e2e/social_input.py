@@ -282,12 +282,182 @@ def mixed_objects(env):
         page.close()
 
 
+def draft_transactions(env):
+    env.settings(inputLang='en',smartContext={'enabled':False},translateTitle=False,rules=[])
+    for n,action in enumerate(('accept','reject','focus','change','move','plain','protected')):
+        source='这里今天有新消息'+str(n)
+        reply='This is the latest news '+str(n)
+        e.mock_replies[source]=reply
+        markup=DRAFT.replace('>\n <','><').format(text=source)
+        page=open_fixture(env,'https://x.com/compose/transaction',markup+'<input id=other value=Other>')
+        try:
+            box=page.locator('#write')
+            box.evaluate("""(el,action)=>{
+              window.events=[]; window.selectionText=''
+              document.addEventListener('selectionchange',()=>{
+                if(getSelection().isCollapsed)return
+                selectionText=getSelection().toString()
+                if(action==='protected')el.closest('.DraftEditor-root').setAttribute('translate','no')
+              })
+              el.addEventListener('textInput',e=>{
+                events.push([e.data,selectionText,getSelection().toString(),e.cancelable])
+                if(action==='accept'||action==='reject')e.preventDefault()
+                const t=el.querySelector('[data-text]').firstChild
+                if(action==='accept')t.data=e.data
+                if(action==='focus')other.focus()
+                if(action==='change')t.data='Edited by page'
+                if(action==='move')getSelection().collapse(t,2)
+              })
+            }""",action)
+            focus(box)
+            page.keyboard.press('Alt+Backquote')
+            wait_for(page,lambda:page.evaluate('events.length || selectionText.length || eventsSeen'),1050)
+            page.wait_for_timeout(135)
+            expected={'accept':reply,'plain':reply,'change':'Edited by page'}.get(action,source)
+            expected_events=[] if action=='protected' else [[reply,source,source,True]]
+            e.check('Draft '+action+' sees only the synchronized paragraph',
+                    page.evaluate('events')==expected_events and page.evaluate('eventsSeen')==(1 if action=='plain' else 0))
+            e.check('Draft '+action+' preserves page control, focus and neighbours',
+                    box.inner_text().strip()==expected and page.locator('#other').input_value()=='Other')
+            if action in ('protected','reject','move'):
+                e.check('Draft '+action+' leaves a caret instead of a selected paragraph',
+                        page.evaluate("getSelection().isCollapsed && getSelection().focusOffset")==
+                        (2 if action=='move' else 4))
+        finally:
+            page.close()
+
+
+def guarded_replacements(env):
+    env.settings(inputLang='en',selectionMode='off',smartContext={'enabled':False},rules=[])
+    for kind,attrs in [('slate','data-slate-editor=true data-slate-node=value'),
+                       ('tiny','class="mce-content-body mce-edit-focus"')]:
+        for act in ('veto','protect','move'):
+            word='拒绝写回待译段落'+kind+act
+            page=open_fixture(env,'https://forum.example/editor',
+                              RICH.format(text=word,attrs=attrs)+'<textarea id=other>untouched</textarea>')
+            try:
+                box=page.locator('#write')
+                focus(box)
+                page.evaluate("""act=>{
+                    window.edits=0
+                    write.addEventListener('beforeinput',event=>{
+                        edits++
+                        if(act==='veto')event.preventDefault()
+                        if(act==='protect')write.inert=true
+                        if(act==='move')other.focus()
+                    })
+                }""",act)
+                page.keyboard.press('Alt+Backquote')
+                invoked=wait_for(page,lambda:page.evaluate('edits===1'))
+                page.wait_for_timeout(135)
+                e.check(kind+' '+act+' leaves protected content and other fields untouched',
+                        invoked and page.evaluate('edits===1 && !eventsSeen && other.value==="untouched"') and
+                        box.locator('p').all_text_contents()==[word,'OtherParagraph'])
+                if act=='veto':
+                    e.check(kind+' rejected replacement does not select the entire draft',
+                            page.evaluate('getSelection().isCollapsed'))
+            finally:
+                page.close()
+
+    for act in ('blur','typing','compose','escape'):
+        word='编辑器等待期间的草稿'+act
+        markup='<div class=ql-container>'+RICH.format(text=word,attrs='class=ql-editor')+'</div><textarea id=other></textarea>'
+        page=open_fixture(env,'https://forum.example/compose',markup)
+        try:
+            box=page.locator('#write')
+            focus(box)
+            page.keyboard.press('q')
+            before=box.locator('p').all_text_contents()
+            mark=len(e.requests_log)
+            page.keyboard.press('Alt+Backquote')
+            started=wait_for(page,lambda:bool(e.translate_requests(mark)),600)
+            if act=='blur':
+                page.locator('#other').focus()
+                focus(box)
+            elif act=='typing':
+                page.keyboard.press('y')
+                before=box.locator('p').all_text_contents()
+            elif act=='compose':
+                box.evaluate("el=>el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}))")
+            else:
+                page.keyboard.press('Escape')
+            page.wait_for_timeout(1100)
+            e.check('history wait cancels on '+act,
+                    started and box.locator('p').all_text_contents()==before and not page.locator('#other').input_value())
+        finally:
+            page.close()
+
+
+def selection_objects(env):
+    env.settings(inputLang='en',selectionMode='off',smartContext={'enabled':False},rules=[])
+    source,reply='hello world','世界你好'
+    e.mock_replies[source]=reply
+    try:
+        for label,attrs,initial,late in [
+                ('plain image','','','<img alt=attachment>'),
+                ('editor image','class=notranslate','','<img alt=attachment>'),
+                ('existing object','class=notranslate','<img alt=attachment>',''),
+                ('button','','','<button type=button aria-label=Remove></button>'),
+                ('mention','','','<span contenteditable=false aria-label=Mention></span>'),
+                ('boundary replaced','','','rebuild'),
+                ('entire link','','',''),
+                ('formatted with adjacent image','','',''),
+                ('inside link','','','')]:
+            content='<b id=first>hello</b>'+initial+'<span id=last> world</span>'
+            if label=='inside link':
+                content='<a href="/keep">A '+content+'!</a>'
+            elif label=='entire link':
+                content='<a href="/keep">'+content+'</a>'
+            prefix,suffix=('A ','!') if label=='inside link' else ('','')
+            page=open_fixture(env,'https://forum.example/draft',
+                f'<form><div id=write contenteditable=true role=textbox {attrs}>'
+                f'<p>Before</p><p id=line><img id=outside>{content}</p><p>After</p></div></form>')
+            try:
+                page.evaluate("""()=>{
+                    write.focus()
+                    getSelection().setBaseAndExtent(first.firstChild,0,last.firstChild,6)
+                }""")
+                env.command('translate-selection',page)
+                card=page.locator('pt-overlay .card')
+                ready=wait_for(page,lambda:card.locator('.output').all_text_contents()==[reply],2400)
+                edit=card.locator('.replace')
+                if late=='rebuild':
+                    page.evaluate("last.replaceWith(last.cloneNode(true))")
+                elif late:
+                    page.evaluate("html=>last.insertAdjacentHTML('beforebegin',html)",late)
+                before=page.locator('#write').inner_html()
+                if edit.count() and edit.is_enabled():
+                    edit.click()
+                page.wait_for_timeout(180)
+                if initial or late or label=='entire link':
+                    e.check(label+' does not consume a non-text object or a moved boundary',
+                            ready and page.locator('#write').inner_html()==before and not page.evaluate('eventsSeen'))
+                    if late!='rebuild':
+                        e.check(label+' keeps translation for copying only',
+                                card.locator('.output').all_text_contents()==[reply] and not edit.count())
+                else:
+                    e.check(label+' supports replacement without consuming adjacent objects',
+                            ready and page.locator('#write p').all_text_contents()==['Before',prefix+reply+suffix,'After']
+                            and page.locator('#outside').count()==1 and
+                            (label!='inside link' or page.locator('a[href="/keep"]').all_text_contents()==[prefix+reply+suffix]))
+                    page.keyboard.press('Control+z')
+                    e.check(label+' can undo',wait_for(page,lambda:page.locator('#line').text_content()==prefix+source+suffix)
+                            and page.locator('#outside').count()==1)
+            finally:
+                page.close()
+    finally:
+        e.mock_replies.pop(source,None)
+
+
 def group_social_input(env):
     run(env)
     check_boundaries(env)
     late_changes(env)
     controlled_editor(env)
+    guarded_replacements(env)
+    draft_transactions(env)
     mixed_objects(env)
+    selection_objects(env)
 
 
 if __name__ == '__main__':

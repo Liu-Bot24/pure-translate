@@ -1,5 +1,5 @@
 import { t } from '../i18n';
-import { ProviderError, redact, type Gate } from './types';
+import { httpFailure, IncompleteStreamError, ProviderError, redact, type Gate } from './types';
 
 /** A model's whole answer and what the service said it used. */
 export interface ChatReply {
@@ -11,6 +11,7 @@ export interface ChatRequest {
   url: string;
   /** A stable service key when the request URL is single-use. */
   streamKey?: string;
+  image?: boolean;
   label: string;
   timeoutSec: number;
   gate?: Gate;
@@ -22,37 +23,54 @@ export interface ChatRequest {
   fromEvents: (events: unknown[]) => ChatReply | null;
 }
 
-/**
- * Services found unable to send an answer in pieces, while the extension runs. Asking again
- * after a restart costs one refused request.
- */
-const unstreamable = new Set<string>();
-
-/** Refusals that may mean the service does not take a streamed request, rather than the request itself is wrong. */
+// A gateway can decline streaming temporarily. Do not pin the entire
+// session to a refusal, and keep the number of remembered routes bounded.
+const unstreamable = new Map<string, number>();
+const REFUSAL_TTL = 30 * 60_000;
 const MAYBE_UNSTREAMABLE = new Set([400, 404, 405, 406, 415, 422, 501]);
 
-/**
- * Sends a chat request and returns the whole answer. It asks for the answer in pieces, so a
- * gateway in between sees it arrive and does not cut off a long one, but hands it on only once
- * complete. A service that refuses that, or sends something unrecognisable, is asked again for
- * the answer in one piece, and only that way from then on.
- */
+/** Each physical request, including a fallback, goes through the same
+ * permission, cancellation, rate and usage checks. Never nest gates. */
 export async function requestChat(request: ChatRequest): Promise<ChatReply> {
   const key = request.streamKey ?? request.url;
-  const send = async (): Promise<ChatReply> => {
-    if (unstreamable.has(key)) return parse(request, await fetchText(request, false));
-    let streamed: ChatReply | null = null;
+  const gate: Gate = request.gate ?? (send => send());
+  let refusalTtl = REFUSAL_TTL;
+  const attempt = async (stream: boolean) => {
+    const init = request.init(stream);
+    let received = false;
     try {
-      streamed = parse(request, await fetchText(request, true), true);
+      const body = await fetchText(request, init);
+      received = true;
+      const parsed = stream ? parse(request, body, true) : parse(request, body);
+      // A broken reply can be transient. Only an explicit refusal
+      // warrants bypassing streaming for the longer interval.
+      if (stream && !parsed) refusalTtl = 60_000;
+      return parsed;
     } catch (error) {
-      if (!(error instanceof ProviderError && error.status !== undefined && MAYBE_UNSTREAMABLE.has(error.status))) throw error;
+      if (error instanceof ProviderError) {
+        // A streaming error can echo credentials just like an HTTP error.
+        // Redact before shortening to avoid disclosing part of a value.
+        // HTTP failures already scrubbed the body before adding the status.
+        if (received || error.status === undefined) {
+          error.message = redact(error.message, request.url, init).slice(0, 360);
+        }
+        if (stream && error.status !== undefined && MAYBE_UNSTREAMABLE.has(error.status)) return null;
+      }
+      throw error;
     }
-    if (streamed) return streamed;
-    const whole = parse(request, await fetchText(request, false));
-    unstreamable.add(key);
-    return whole;
   };
-  return request.gate ? request.gate(send) : send();
+  const probe = (unstreamable.get(key) ?? 0) <= Date.now();
+  if (probe) {
+    const streamed = await gate(() => attempt(true));
+    if (streamed) return streamed;
+  }
+  const whole = await gate(() => attempt(false));
+  if (!whole) throw new ProviderError(t('{name} 返回格式异常', { name: request.label }), false);
+  if (probe) {
+    if (unstreamable.size >= 128) unstreamable.delete(unstreamable.keys().next().value!);
+    unstreamable.set(key, Date.now() + refusalTtl);
+  }
+  return whole;
 }
 
 /** Forgets which services could not stream, for tests. */
@@ -61,9 +79,8 @@ export function forgetUnstreamable(): void {
 }
 
 /** The reply's body, waiting at most the provider's timeout for each piece rather than for all of it. */
-async function fetchText(request: ChatRequest, stream: boolean): Promise<string> {
+async function fetchText(request: ChatRequest, init: RequestInit): Promise<string> {
   const { url, label, timeoutSec } = request;
-  const init = request.init(stream);
   const controller = new AbortController();
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,15 +108,7 @@ async function fetchText(request: ChatRequest, stream: boolean): Promise<string>
       throw failed(error);
     }
     wait();
-    if (!response.ok) {
-      // The message travels to the page that asked; a service that repeats the request back must
-      // not have it carry the key there.
-      const body = redact(await response.text().catch(() => ''), url, init).slice(0, 300);
-      const retryable = response.status === 429 || response.status >= 500;
-      throw new ProviderError(body
-        ? t('{name} 返回 {status}：{body}', { name: label, status: response.status, body })
-        : t('{name} 返回 {status}', { name: label, status: response.status }), retryable, response.status);
-    }
+    if (!response.ok) throw await httpFailure(response, url, init, label);
     if (!response.body) return await response.text();
     reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -137,41 +146,88 @@ function parse(request: ChatRequest, body: string, streamed = false): ChatReply 
       if (streamed) return null;
       throw new ProviderError(t('{name} 返回了无法解析的内容', { name: request.label }), false);
     }
+    if (data && typeof data === 'object' && 'error' in data && data.error) throw streamError(request.label, data.error);
     const reply = request.fromJson(data);
-    if (reply) return reply;
+    if (reply) return checkLength(request, reply, [data]);
     if (streamed) return null;
     throw new ProviderError(t('{name} 返回格式异常', { name: request.label }), false);
   }
-  const events = serverEvents(trimmed);
-  const reply = events.length > 0 ? request.fromEvents(events) : null;
-  if (reply) return reply;
+  const { events, done, malformed } = serverEvents(trimmed);
+  // Provider errors have precedence over a missing final marker.
+  const reply = events.length ? request.fromEvents(events) : null;
+  if (reply) {
+    const ended = done || events.some(event => {
+      const e = event as { type?: string; choices?: {finish_reason?: unknown}[] };
+      return e?.type === 'message_stop' || !!e?.choices?.[0]?.finish_reason;
+    });
+    if (!ended || malformed) {
+      // Never use or cache a prefix. Retry through the normal gate once
+      // without streaming, including when the provider ignores that flag.
+      if (streamed) return null;
+      throw new IncompleteStreamError(t('{name} 返回的数据流不完整', { name: request.label }), true);
+    }
+    return checkLength(request, reply, events);
+  }
   if (streamed) return null;
   throw new ProviderError(t('{name} 返回了无法解析的内容', { name: request.label }), false);
 }
 
-/** The data of each server-sent event that carries JSON. */
-export function serverEvents(body: string): unknown[] {
+function checkLength(request: ChatRequest, reply: ChatReply, events: unknown[]): ChatReply {
+  for (const part of events) {
+    const e = part as { choices?: { finish_reason?: string }[]; delta?: { stop_reason?: string }; stop_reason?: string };
+    const reason = e?.choices?.[0]?.finish_reason ?? e?.delta?.stop_reason ?? e?.stop_reason;
+    if (reason !== 'length' && reason !== 'max_tokens') continue;
+    // A partial image is indistinguishable from an ordinary caption.
+    // For text, let the existing array validator split a long batch.
+    if (request.image) throw new IncompleteStreamError(t('{name} 返回的数据流不完整', { name: request.label }), false);
+    return { text: '', usage: reply.usage };
+  }
+  return reply;
+}
+
+function serverEvents(body: string) {
   const events: unknown[] = [];
+  let done = false;
+  let malformed = false;
   for (const block of body.split(/\r?\n\r?\n/)) {
     const data = block
       .split(/\r?\n/)
       .filter((line) => line.startsWith('data:'))
       .map((line) => line.slice(5).replace(/^ /, ''))
-      .join('\n');
-    if (!data || data === '[DONE]') continue;
+      .join('\n').trim();
+    if (!data) continue;
+    if (data === '[DONE]') {
+      done = true;
+      continue;
+    }
     try {
       events.push(JSON.parse(data));
     } catch {
-      // Not an event this needs.
+      // Non-JSON heartbeats are fine, but never splice two good fragments
+      // around a corrupted JSON event and present it as an intact answer.
+      if (data.startsWith('{') || data.startsWith('[')) malformed = true;
     }
   }
-  return events;
+  return { events, done, malformed };
 }
 
-/** The message of an error a service sends in the middle of a streamed answer. */
+const ERROR_STATUS = new Map<string, number>([
+  ['invalid_api_key', 401], ['authentication_error', 401], ['insufficient_quota', 402], ['permission_error', 403],
+  ['rate_limit_error', 429], ['rate_limit_exceeded', 429], ['overloaded_error', 529],
+]);
+
+/** Interpreted inside requestChat so diagnostics use the same redaction
+ * and key rotation as the equivalent HTTP response. */
 export function streamError(label: string, error: unknown): ProviderError {
-  const message = typeof error === 'string' ? error
-    : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message
-    : JSON.stringify(error);
-  return new ProviderError(t('{name} 出错：{error}', { name: label, error: message.slice(0, 300) }), false);
+  const obj = error && typeof error === 'object' ? error as Record<string, unknown> : {};
+  const message = typeof error === 'string' ? error : typeof obj.message === 'string' ? obj.message : 'error';
+  let status: number | undefined;
+  for (const value of [obj.status, obj.status_code, obj.code, obj.type]) {
+    if (typeof value !== 'string' && typeof value !== 'number') continue;
+    const code = String(value).toLowerCase();
+    status = /^[45]\d\d$/.test(code) ? Number(code) : ERROR_STATUS.get(code);
+    if (status) break;
+  }
+  return new ProviderError(t('{name} 出错：{error}', { name: label, error: message }),
+    status === 429 || (status !== undefined && status >= 500), status);
 }

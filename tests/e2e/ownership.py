@@ -87,7 +87,7 @@ def group_ownership(env):
     e.check("迟到的请求不覆盖新内容，编辑区和播放器保持原文",page.evaluate("""()=>
       document.querySelector('#view').textContent.startsWith('Ordinary prose')&&
       document.querySelector('#edit').textContent.startsWith('Ordinary prose') &&
-      !document.querySelector('#player pt-translation, #edit pt-translation')"""))
+      !document.querySelector('#player pttranslation, #edit pttranslation')"""))
     e.check("原位翻译完成前后也不临时插入节点",page.evaluate(
         "!changes.some(id=>['stream','reuse','dynamic','lazy','enter'].includes(id))"), str(page.evaluate("changes.slice(0,30)")))
     e.check("命名插槽和开放 Shadow 内原位显示",page.evaluate("""()=>{
@@ -126,6 +126,6 @@ def group_ownership(env):
     page.wait_for_function("!document.fullscreenElement && reused.data.startsWith('New row')",timeout=5000)
     e.check("退出全屏后恢复最新内容、插槽和 Shadow，清除标记",page.evaluate("""()=>
        shadowText.textContent==='Deep shadow paragraph here' && document.querySelector('#shadow span').textContent==='Light text inside a named slot' &&
-       document.querySelector('#stream').textContent===mixed && !document.querySelector('pt-translation,[data-pt-render],[data-pt-size]')"""))
+       document.querySelector('#stream').textContent===mixed && !document.querySelector('pttranslation,[data-pt-render],[data-pt-size]')"""))
     page.close()
     env.settings()

@@ -324,7 +324,7 @@ def components(env,mode):
           '<p>After disabling translation</p>'""")
         page.wait_for_timeout(410)
         e.check(mode+' late component resources released on restore',
-                'After disabling translation' not in sent(mark) and page.locator('pt-translation').count()==0 and
+                'After disabling translation' not in sent(mark) and page.locator('pttranslation').count()==0 and
                 page.locator('post-preview h3').text_content()=='New headline after refresh' and
                 page.locator('feed-card p').text_content()=='Field report')
     finally:
@@ -593,7 +593,7 @@ def glyph_rows(env,mode):
                 and {'Early flights','Ticket desk','One','Two'}<=set(sent(mark)))
         if mode=='bilingual':
             e.check('wrapping flex title uses a line below without displacing original letters',page.evaluate("""()=>{
-                const t=openrow.querySelector('pt-translation');
+                const t=openrow.querySelector('pttranslation');
                 return t?.textContent==='和谐共处' && t.getBoundingClientRect().top>=keep[0].getBoundingClientRect().bottom-1
                     && keep.every((el,i)=>el===openrow.children[i] && Math.abs(el.getBoundingClientRect().left-oldPositions[i])<1)
                 }"""))
@@ -636,7 +636,7 @@ def visible_runs(env,mode):
             if current=='bilingual':
                 e.check(label+' whole readable sentence and title on zero-sized wrappers',
                   page.evaluate("""()=>[story,word].every((el,i)=>{
-                    const t=el.querySelector('pt-translation')
+                    const t=el.querySelector('pttranslation')
                     if(!t || t.textContent!==['沿着河畔小道路过磨坊。','港口'][i] || getComputedStyle(el).fontSize!=='0px')return false
                     const walker=document.createTreeWalker(t,NodeFilter.SHOW_TEXT)
                     while(walker.nextNode()){
@@ -757,7 +757,7 @@ def existing_overflow(env,mode):
     e.mock_replies.update(pieces)
     page,mark=start(env,mode,'/existing-overflow',"""
         <style>p{margin:0;font:16px/24px Arial}.card{overflow:hidden;width:350px;margin:12px}
-        .wide{overflow-x:hidden;overflow-y:visible;width:235px}code,#more,#more pt-translation,#long pt-translation{white-space:nowrap}
+        .wide{overflow-x:hidden;overflow-y:visible;width:235px}code,#more,#more pttranslation,#long pttranslation{white-space:nowrap}
         .one{height:27px}.short{width:168px}</style><main>
         <div class="card wide"><p id=wide>Verify <code>this_identifier_is_already_far_wider_than_the_container</code> after editing.</p></div>
         <div class="card wide"><p id=more>New <code>flag</code> instructions</p></div>
@@ -770,24 +770,24 @@ def existing_overflow(env,mode):
     try:
         page.wait_for_timeout(840)
         e.check('existing overflowing code does not remove the surrounding translation',
-                page.locator('#wide pt-translation').count()==1 and page.evaluate("""()=>{
-                  const t=wide.querySelector('pt-translation'), b=wide.parentElement.getBoundingClientRect()
+                page.locator('#wide pttranslation').count()==1 and page.evaluate("""()=>{
+                  const t=wide.querySelector('pttranslation'), b=wide.parentElement.getBoundingClientRect()
                   return t.textContent.includes('编辑后核对') && t.querySelector('code').textContent===wide.querySelector('code').textContent &&
                    [t.firstChild,t.lastChild].every(n=>{const r=new Range();r.selectNodeContents(n);
                      const box=r.getBoundingClientRect();return box.left>=b.left-1 && box.right<=b.right+1})
                 }"""))
         rows={r['source'] for r in reading(env,page) if r['reason']=='layout'}
         e.check('new horizontal overflow is still protected','New flag instructions' in rows and
-                not page.locator('#more pt-translation').count())
+                not page.locator('#more pttranslation').count())
         e.check('a shorter translation that still clips its words must not be lost',
-                page.evaluate("""available=>{const t=document.querySelector('#long pt-translation');if(!t)return available;
+                page.evaluate("""available=>{const t=document.querySelector('#long pttranslation');if(!t)return available;
                   const range=new Range();range.selectNodeContents(t)
                   return range.getBoundingClientRect().right<=t.closest('.card').getBoundingClientRect().right+1}""",
                   'A very long original sentence that already overflows its box and has even more words.' in rows))
         e.check('slight existing indent still renders the translated prose',
                 '河岸鸟类图鉴。' in page.locator('#indent').inner_text())
         e.check('fit a second language inside a nested card when space permits',
-                page.evaluate("""()=>{const t=outer.querySelector('pt-translation');if(!t)return false
+                page.evaluate("""()=>{const t=outer.querySelector('pttranslation');if(!t)return false
                    const b=outer.closest('.card').getBoundingClientRect(),r=new Range();r.selectNodeContents(t)
                    const rect=r.getBoundingClientRect();return rect.height>5 && rect.bottom<=b.bottom+1 && rect.right<=b.right+1}"""))
         e.check('nested card that cannot fit remains available separately',
@@ -839,7 +839,7 @@ def article_headers(env, mode):
                 '沿河铁路' in page.locator('#inside').inner_text() and '水鸟指南。' in page.locator('#subline').inner_text())
         if mode=='bilingual':
             e.check('nested article parts retain layout safeguards',
-                    page.locator('#heroArea pt-translation[data-pt-intro]').count()==2)
+                    page.locator('#heroArea pttranslation[data-pt-intro]').count()==2)
         page.evaluate("""()=>{lead.setAttribute('role','button');panel.id='hero';feed.parentElement.parentElement.setAttribute('role','toolbar')}""")
         page.wait_for_timeout(640)
         e.check(mode+' nested heading and lead stop translating together',
@@ -998,7 +998,7 @@ def delayed_cards(env,mode):
             page.evaluate("[menu,solo].every((host,i)=>host.shadowRoot.querySelector('h2').innerHTML===labels[i])")
             and not any('Private' in t for t in sent(mark)))
         e.check(mode+' no second link bypasses the site click handler',
-                page.locator('#late h2 a').count()==1 and not page.locator('#late h2 pt-translation a').count())
+                page.locator('#late h2 a').count()==1 and not page.locator('#late h2 pttranslation a').count())
         page.locator('#late h2 a').first.click(timeout=1500)
         e.check(mode+' original anchor still handles exactly one click',
             page.evaluate("window.clicks===1 && anchor===late.shadowRoot.querySelector('a') && anchor.getAttribute('href')==='#news'"))
@@ -1154,10 +1154,10 @@ def sibling_actions(env,mode):
         def correct(label,joined,split,current):
             if current=='bilingual':
                 e.check(mode+' '+label+' joined exactly once',
-                    joined.locator('pt-translation').count()==1 and joined.locator('pt-translation').first.text_content()=='日落前沿着海滩散步。')
+                    joined.locator('pttranslation').count()==1 and joined.locator('pttranslation').first.text_content()=='日落前沿着海滩散步。')
                 e.check(mode+' '+label+' all separate parts translated once',
-                    split.locator(':scope > span > pt-translation,:scope > a > pt-translation').all_text_contents()==['走过','海滩','日落之前。']
-                    and not split.locator(':scope > pt-translation').count())
+                    split.locator(':scope > span > pttranslation,:scope > a > pttranslation').all_text_contents()==['走过','海滩','日落之前。']
+                    and not split.locator(':scope > pttranslation').count())
             else:
                 e.check(mode+' '+label+' joined as one and separate parts updated',
                     joined.text_content()=='日落前沿着海滩散步。' and
@@ -1209,7 +1209,7 @@ def scrolling_text(env,mode):
         separate={r['source'] for r in reading(env,page) if r['reason']=='layout'}
         for i,selector in enumerate(['#inner','#direct']):
             reachable=page.locator(selector).evaluate("""async el=>{
-              const t=el.querySelector('pt-translation')
+              const t=el.querySelector('pttranslation')
               if(!t||el.scrollHeight<=el.clientHeight)return false
               el.scrollTop=el.scrollHeight
               await new Promise(resolve=>requestAnimationFrame(resolve))
@@ -1282,7 +1282,7 @@ def component_batches(env,mode):
         page.evaluate("""()=>afterStop.attachShadow({mode:'open'}).innerHTML='<p>Weekend at the station</p>'""")
         page.wait_for_timeout(1260)
         e.check(mode+' stop cancels any pending discovery', 'Weekend at the station' not in sent(mark)
-                and not page.locator('pt-translation').count())
+                and not page.locator('pttranslation').count())
     finally:
         page.close()
 

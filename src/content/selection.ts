@@ -7,14 +7,15 @@ import { engineForScene, type EffectiveSettings } from '@/lib/rules';
 import { hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
 import { alternateLanguage, joinLines, splitLines } from '@/lib/text-parts';
 import { TRANSLATION_TAG } from './model';
-import { createOverlay, deepActiveElement, icon, ICONS, isFullscreen, type Overlay } from './overlay';
+import { componentRoot, createOverlay, deepActiveElement, icon, ICONS, isFullscreen, type Overlay } from './overlay';
 import type { PlayerBoundary } from './player-boundary';
-import { sendChecked } from './dispatch';
+import { frameAllowed, sendChecked } from './dispatch';
 import type { PageTranslator } from './page-translator';
-import { selectionFor, textNodesIn } from './selection-range';
-import { documentOptedOut, plainField } from './source-policy';
+import { renderedSelection, textNodesIn } from './selection-range';
+import { replaceSelection, selectForEdit, selectionWriteGuard, slateEditor, trackTyping, typingDelay } from './editor-edit';
+import { documentOptedOut, explicitScope, inputScope, plainField, type InputScope } from './source-policy';
 
-type SelectionPolicy = Pick<PageTranslator, 'allowedSelection' | 'selectionContext'>;
+type SelectionPolicy = Pick<PageTranslator, 'allowedSelection' | 'selectionContext' | 'allowsImage'>;
 
 const CSS = `
 .bar{position:fixed;display:flex;align-items:center;gap:2px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);}
@@ -59,22 +60,25 @@ interface Snapshot {
   editing?: boolean;
   rect: DOMRect | null;
   /** Restores this selection and replaces it; present only where the text can be edited. */
-  replace?: (translation: string) => void;
+  replace?: (translation: string, current: () => boolean) => void | Promise<void>;
+  canReplace?: () => boolean;
+  readyIn?: () => number;
 }
 
 function activeSelection(): Selection | null {
-  return selectionFor(deepActiveElement() ?? document);
+  return renderedSelection(deepActiveElement() ?? document);
 }
 
 /** Only send words that can be traced to permitted nodes in the range.
  * The browser supplies normal line breaks, but can also include other
  * rendered content, such as translated siblings or component internals. */
-function selectedText(rendered: string, range: Range, policy: SelectionPolicy, editing: boolean): string {
+function selectedText(rendered: string, range: Range, policy: SelectionPolicy, editing: boolean,
+  manual: boolean, scope?: InputScope): string {
   let nodes = textNodesIn(range).filter(node => !node.parentElement?.closest(TRANSLATION_TAG));
-  if (!policy.allowedSelection(nodes, editing)) {
+  if (!policy.allowedSelection(nodes, editing, scope, manual)) {
     if (editing) return '';
     nodes = nodes.filter(node => !omitted(node));
-    if (!policy.allowedSelection(nodes, false)) return '';
+    if (!policy.allowedSelection(nodes, false, undefined, manual)) return '';
   }
   const pieces: string[] = [];
   for (const node of nodes) {
@@ -127,9 +131,10 @@ function normalize(text: string): string {
     .trim();
 }
 
-function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement, policy: SelectionPolicy): Snapshot | null {
+function readFieldSelection(field: HTMLInputElement | HTMLTextAreaElement, policy: SelectionPolicy, manual: boolean): Snapshot | null {
   const address = location.href;
-  const allowed = () => location.href === address && plainField(field) && policy.allowedSelection([field], true);
+  const scope = manual ? inputScope(field) : undefined;
+  const allowed = () => location.href === address && plainField(field) && policy.allowedSelection([field], true, scope, manual);
   if (!allowed()) return null;
   const { selectionStart: start, selectionEnd: end } = field;
   if (start === null || end === null || start === end) return null;
@@ -160,16 +165,18 @@ function selectionArea(): DOMRect[] {
   return Array.from(selection.getRangeAt(0).getClientRects());
 }
 
-function readSelection(policy: SelectionPolicy): Snapshot | null {
+function readSelection(policy: SelectionPolicy, manual: boolean): Snapshot | null {
   const address = location.href;
   const active = deepActiveElement();
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-    return readFieldSelection(active, policy);
+    return readFieldSelection(active, policy, manual);
   }
   const selection = activeSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
   const editor = active instanceof HTMLElement && active.isContentEditable ? active : null;
+  // Keep the initial editor markers fixed for the later privacy checks.
+  const scope = editor && manual ? inputScope(editor) : undefined;
   const saved = range.cloneRange();
   const rendered = selection.toString();
   // A Range tracks the live DOM. Splitting a Text node may put part of an
@@ -177,7 +184,7 @@ function readSelection(policy: SelectionPolicy): Snapshot | null {
   const permitted = () => {
     if (location.href !== address ||
         (editor && (!editor.isContentEditable || !editor.contains(saved.commonAncestorContainer)))) return '';
-    return selectedText(rendered, saved, policy, !!editor);
+    return selectedText(rendered, saved, policy, !!editor, manual, scope);
   };
   const text = permitted();
   if (!text) return null;
@@ -187,6 +194,8 @@ function readSelection(policy: SelectionPolicy): Snapshot | null {
   const anchor = selection.anchorNode;
   const paragraph = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest(PARAGRAPH_SELECTOR);
   const valid = () => saved.toString() === original && permitted() === text;
+  const canReplace = editor ? selectionWriteGuard(editor, saved) : undefined;
+  const writable = () => !!canReplace?.() && valid();
   return {
     text, valid,
     editing: !!editor,
@@ -196,14 +205,23 @@ function readSelection(policy: SelectionPolicy): Snapshot | null {
       return context.length > text.length && context.includes(text) ? context : undefined;
     },
     rect: last && last.width + last.height > 0 ? last : null,
-    replace: editor ? (translation) => {
+    readyIn: editor ? () => typingDelay(editor) : undefined,
+    canReplace,
+    replace: editor ? async (translation, current) => {
       if (!valid()) return;
       editor.focus();
-      if (deepActiveElement() !== editor || !valid()) return;
+      if (deepActiveElement() !== editor || !writable()) return;
       const live = activeSelection();
-      live?.removeAllRanges();
-      live?.addRange(saved);
-      document.execCommand('insertText', false, translation);
+      if (!live) return;
+      if (slateEditor(editor)) {
+        if (await selectForEdit(live, saved) && current() && slateEditor(editor)) {
+          replaceSelection(editor, live, saved, translation, writable);
+        }
+        return;
+      }
+      live.removeAllRanges();
+      live.addRange(saved);
+      replaceSelection(editor, live, saved, translation, writable);
     } : undefined,
   };
 }
@@ -264,12 +282,16 @@ async function copyText(text: string, overlay: Overlay) {
 }
 
 /** An image only this page can read, as an address the extension can read too. */
-async function blobAsDataUrl(src: string): Promise<string> {
-  const blob = await (await fetch(src)).blob();
+async function blobAsDataUrl(src: string, signal: AbortSignal): Promise<string> {
+  const blob = await (await fetch(src, { signal })).blob();
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    const abort = () => reader.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    reader.onloadend = () => signal.removeEventListener('abort', abort);
     reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error ?? new Error(t('无法读取这张图片')));
+    reader.onerror = reader.onabort = () => reject(new Error(t('无法读取这张图片')));
     reader.readAsDataURL(blob);
   });
 }
@@ -290,11 +312,15 @@ export class SelectionTranslator {
   private surface = document.createElement('div');
   private bar: HTMLElement | null = null;
   private card: HTMLElement | null = null;
+  private imageCard = false;
   private pointer = { x: 0, y: 0 };
   private request = 0;
   /** The request whose answer the card is waiting for, so it can be called off when the card moves on. */
   private sentJob: string | null = null;
   private translation = '';
+  private contextImage?: WeakRef<HTMLImageElement | HTMLCanvasElement | HTMLInputElement> | null;
+  private contextArea?: WeakRef<HTMLAreaElement>;
+  private readController?: AbortController;
   /** What shows was done with during fullscreen; it is taken away on the way out. */
   private leftOver = false;
   /** The left button held down on the selection, waiting to be held long enough. */
@@ -310,14 +336,42 @@ export class SelectionTranslator {
     this.syncListeners();
     // Where a right-click landed: a card opened from the menu shows there.
     window.addEventListener('contextmenu', this.onContextMenu, { capture: true, passive: true });
+    // Selection replacement also works when the input shortcut is disabled.
+    document.addEventListener('input', trackTyping, { capture: true, passive: true });
   }
 
   private onContextMenu = (event: MouseEvent) => {
+    if (!event.isTrusted) return;
     this.pointer = { x: event.clientX, y: event.clientY };
+    // A closed component retargets the event to its host. Only follow the
+    // actual hit point, and do not turn a missing inner target into permission.
+    let target = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement);
+    for (let depth = 0; target && depth < 16; depth++) {
+      if (target instanceof HTMLImageElement || target instanceof HTMLCanvasElement) break;
+      const hit = componentRoot(target)?.elementFromPoint(event.clientX, event.clientY);
+      if (!(hit instanceof HTMLElement) || hit === target) break;
+      target = hit;
+    }
+    this.contextArea = undefined;
+    if (target instanceof HTMLAreaElement) {
+      this.contextArea = new WeakRef(target);
+      const map = target.closest('map');
+      const root = target.getRootNode();
+      const images = map?.name && (root instanceof Document || root instanceof ShadowRoot)
+        ? Array.from(root.querySelectorAll<HTMLImageElement>('img[usemap]')).filter(image => {
+          if (image.useMap !== '#' + map.name) return false;
+          const r = image.getBoundingClientRect();
+          return r.left <= event.clientX && event.clientX < r.right && r.top <= event.clientY && event.clientY < r.bottom;
+        }) : [];
+      target = images.length === 1 ? images[0] : undefined;
+    }
+    this.contextImage = target instanceof HTMLImageElement || target instanceof HTMLCanvasElement ||
+      (target instanceof HTMLInputElement && target.type === 'image') ? new WeakRef(target) : null;
   };
 
   updateSettings(next: EffectiveSettings) {
     this.settings = next;
+    if (!next.imageEngine && this.imageCard) this.closeCard();
     if (next.selectionMode !== 'hold') this.cancelHold();
     if (next.selectionMode !== 'button') this.hideBar();
     this.syncListeners();
@@ -328,6 +382,7 @@ export class SelectionTranslator {
     this.cancelHold();
     this.listen(false);
     window.removeEventListener('contextmenu', this.onContextMenu, { capture: true });
+    document.removeEventListener('input', trackTyping, { capture: true });
     this.overlay.remove();
   }
 
@@ -391,8 +446,28 @@ export class SelectionTranslator {
   }
 
   /** From the right-click menu on an image: the text in it, translated, in a card where it was clicked. */
-  translateImage(src: string) {
-    if (isFullscreen()) return;
+  async translateImage(src: string) {
+    const address = location.href;
+    // The browser can also provide a source without an img (e.g. canvas).
+    // If we saw the real target, bind all retries to that exact element.
+    const target = this.contextImage?.deref();
+    if (this.contextImage !== undefined && !target) return;
+    const area = this.contextArea?.deref();
+    if (this.contextArea && !area) return;
+    const scope = target && explicitScope(target);
+    const valid = () => {
+      if (!this.settings.imageEngine || isFullscreen() || location.href !== address) return false;
+      if (target instanceof HTMLImageElement && (target.currentSrc || target.src) !== src) return false;
+      if (target instanceof HTMLInputElement && (target.type !== 'image' || target.src !== src)) return false;
+      // Only the browser-supplied image, never scrape a canvas or form field.
+      if (target instanceof HTMLCanvasElement && !/^(?:data:image\/|blob:)/i.test(src)) return false;
+      this.guard.inspect(document);
+      const root = target?.getRootNode();
+      if (root instanceof ShadowRoot) this.guard.inspect(root);
+      return this.policy.allowsImage(target ?? null, scope, area);
+    };
+    const opening = this.request;
+    if (!valid() || (window !== window.top && !await frameAllowed(true)) || opening !== this.request || !valid()) return;
     this.hideBar();
     this.closeCard();
 
@@ -401,12 +476,12 @@ export class SelectionTranslator {
     thumb.alt = '';
     thumb.src = src;
 
-    const card = this.mountCard(thumb, null, (language, engine, output) => this.readImage(src, language, engine, output));
+    const card = this.mountCard(thumb, null, (language, engine, output) => this.readImage(src, language, engine, output, valid));
     card.run();
   }
 
-  private async readImage(src: string, targetLang: string, engine: string, output: HTMLElement) {
-    if (isFullscreen()) return;
+  private async readImage(src: string, targetLang: string, engine: string, output: HTMLElement, valid: () => boolean) {
+    if (!valid()) return this.closeCard();
     this.callOff();
     const ticket = ++this.request;
     const job = `image#${ticket}`;
@@ -419,15 +494,23 @@ export class SelectionTranslator {
     let response: ImageResponse;
     try {
       // The extension cannot open an address that belongs to this page alone.
-      const image = src.startsWith('blob:') ? await blobAsDataUrl(src) : src;
+      let image = src;
+      if (src.startsWith('blob:')) {
+        this.readController = new AbortController();
+        image = await blobAsDataUrl(src, AbortSignal.any([this.readController.signal, AbortSignal.timeout(30_000)]));
+      }
       if (ticket !== this.request) return;
-      response = (await browser.runtime.sendMessage({ type: 'translateImage', src: image, targetLang, engine, job })) as ImageResponse;
+      if (!valid()) return this.closeCard();
+      response = await sendChecked({ type: 'translateImage', src: image, targetLang, engine, job },
+        () => ticket === this.request && valid());
     } catch (error) {
       response = { ok: false, error: (error as Error).message };
     }
     if (this.sentJob === job) this.sentJob = null;
     if (ticket !== this.request) return;
+    this.readController = undefined;
     if (isFullscreen()) return this.hush();
+    if (!valid() || (!response?.ok && response?.frameBlocked)) return this.closeCard();
     if (response?.ok) {
       const text = response.text.trim();
       this.translation = text;
@@ -443,12 +526,12 @@ export class SelectionTranslator {
   }
 
   /** The selection, unless it lies in something we must keep out of. */
-  private readAllowed(): Snapshot | null {
+  private readAllowed(manual = true): Snapshot | null {
     if (isFullscreen()) return null;
     this.guard.inspect(document);
     const anchor = activeSelection()?.anchorNode;
     if (anchor && this.guard.isInside(anchor)) return null;
-    return readSelection(this.policy);
+    return readSelection(this.policy, manual);
   }
 
   private onMouseDown = (event: MouseEvent) => {
@@ -551,6 +634,7 @@ export class SelectionTranslator {
   /** Takes the bar and the card away. During fullscreen they only go quiet: nodes leave on the way out. */
   closeAll = () => {
     if (isFullscreen()) return this.hush();
+    if (this.leftOver) this.surface.hidden = false;
     this.leftOver = false;
     this.hideBar();
     this.closeCard();
@@ -564,6 +648,9 @@ export class SelectionTranslator {
   private hush() {
     if (!this.bar && !this.card) return;
     this.leftOver = true;
+    // A surrounding frame can enter fullscreen without changing this
+    // document's :fullscreen state. Hide only our private shadow contents.
+    this.surface.hidden = true;
     this.request++;
     this.callOff();
     speechSynthesis.cancel();
@@ -571,7 +658,13 @@ export class SelectionTranslator {
 
   private onSelectionSettled = () => {
     if (this.settings.selectionMode === 'off' || this.card) return;
-    const snapshot = this.readAllowed();
+    let snapshot = this.readAllowed(this.settings.selectionMode === 'button');
+    if (!snapshot && this.settings.selectionMode === 'auto') {
+      // Editing a draft still requires a click, even when ordinary
+      // page selections translate automatically.
+      const manual = this.readAllowed(true);
+      if (manual?.editing) snapshot = manual;
+    }
     if (!snapshot?.text || isBlankText(snapshot.text)) {
       this.hideBar();
       return;
@@ -629,6 +722,7 @@ export class SelectionTranslator {
     if (isFullscreen()) return this.hush();
     this.card.remove();
     this.card = null;
+    this.imageCard = false;
     this.request++;
     this.callOff();
     speechSynthesis.cancel();
@@ -637,6 +731,8 @@ export class SelectionTranslator {
 
   /** An answer nobody will see: if the request has not gone out yet, it never does. */
   private callOff() {
+    this.readController?.abort();
+    this.readController = undefined;
     const job = this.sentJob;
     this.sentJob = null;
     if (!job) return;
@@ -697,20 +793,35 @@ export class SelectionTranslator {
     let service = chosen;
     engine.value = service;
     foot.append(engine);
-    if (snapshot?.replace) {
-      foot.append(
-        button('replace', t('用译文替换选中的文字'), t('替换'), () => {
-          if (!this.translation || isFullscreen()) return;
-          snapshot.replace?.(this.translation);
-          this.closeCard();
-        }),
-      );
+    if (snapshot?.replace && snapshot.canReplace?.() !== false) {
+      // Wait before enabling the existing action. Never close a card and
+      // schedule a write into a selection the user is already editing again.
+      const replace = button('replace', t('用译文替换选中的文字'), t('替换'), async () => {
+        if (!this.translation || isFullscreen() || this.card !== card || snapshot.readyIn?.()) return;
+        if (snapshot.canReplace?.() === false) {
+          replace.remove();
+          return;
+        }
+        const ticket = this.request;
+        const current = () => this.card === card && ticket === this.request && !isFullscreen();
+        replace.disabled = true;
+        await snapshot.replace?.(this.translation, current);
+        if (current()) this.closeCard();
+      });
+      const sync = () => {
+        const delay = snapshot.readyIn?.() ?? 0;
+        replace.disabled = delay > 0;
+        if (delay) window.setTimeout(() => { if (this.card === card) sync(); }, delay);
+      };
+      sync();
+      foot.append(replace);
     }
 
     const card = document.createElement('div');
     card.className = 'card';
     card.append(head, body, foot);
     this.card = card;
+    this.imageCard = !snapshot;
     this.syncListeners();
     this.overlay.attach();
     this.surface.appendChild(card);
@@ -764,7 +875,7 @@ export class SelectionTranslator {
     source.addEventListener('click', () => source.classList.toggle('open'));
 
     const { card, setLanguage, output, run } = this.mountCard(source, snapshot, (lang, engine, element) =>
-      this.translate(snapshot, lang, engine, element), preview === undefined ? undefined : this.settings.pageEngine);
+      this.translate(snapshot, lang, engine, element, auto), preview === undefined ? undefined : this.settings.pageEngine);
 
     const target = this.settings.targetLang;
     if (preview !== undefined) {
@@ -782,7 +893,7 @@ export class SelectionTranslator {
       if (ticket !== this.request || this.card !== card) return;
       // The site moved to another page meanwhile, which may go by other rules: not asked by itself.
       if (location.href !== address || documentOptedOut() || this.settings.selectionMode !== 'auto' ||
-          this.readAllowed()?.text !== snapshot.text || !snapshot.valid()) {
+          this.readAllowed(false)?.text !== snapshot.text || !snapshot.valid()) {
         this.closeCard();
         return;
       }
@@ -790,7 +901,7 @@ export class SelectionTranslator {
     run();
   }
 
-  private async translate(snapshot: Snapshot, targetLang: string, engine: string, output: HTMLElement) {
+  private async translate(snapshot: Snapshot, targetLang: string, engine: string, output: HTMLElement, auto: boolean) {
     if (isFullscreen()) return;
     if (!snapshot.valid()) return this.closeCard();
     const { text } = snapshot;
@@ -808,16 +919,25 @@ export class SelectionTranslator {
     const { parts, lines } = splitLines(text);
     let response: TranslateResponse;
     try {
-      response = await sendChecked({
-        type: 'translate',
-        texts: lines,
-        scene: 'selection',
-        targetLang,
-        engine,
-        around,
-        job,
-      }, () => ticket === this.request && !isFullscreen() && snapshot.valid() &&
-        (!around || snapshot.around?.() === around));
+      const request = { type: 'translate', texts: lines, scene: 'selection', targetLang, engine, job } as const;
+      const valid = () => ticket === this.request && !isFullscreen() && snapshot.valid();
+      let lostContext = false;
+      let authorized = false;
+      response = await sendChecked({ ...request, around }, () => {
+        if (!valid()) return false;
+        if (around && snapshot.around?.() !== around) {
+          lostContext = true;
+          return false;
+        }
+        authorized = true;
+        return true;
+      }, !auto);
+      // A changing timestamp can invalidate the optional paragraph while
+      // queued. Only retry if no previous send was authorized, and include
+      // neither the old nor the new surrounding text.
+      if (lostContext && !authorized && response && !response.ok && !response.frameBlocked && valid()) {
+        response = await sendChecked(request, valid, !auto);
+      }
     } catch (error) {
       response = { ok: false, error: (error as Error).message };
     }
@@ -861,9 +981,13 @@ export class SelectionTranslator {
       const up = () => {
         handle.removeEventListener('pointermove', move);
         handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        handle.removeEventListener('lostpointercapture', up);
       };
       handle.addEventListener('pointermove', move);
       handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+      handle.addEventListener('lostpointercapture', up);
     });
   }
 }

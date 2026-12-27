@@ -29,7 +29,7 @@ def main():
         page = env.open("/bench")
         select(page, "#warm")
         env.command("translate-selection", page)
-        page.wait_for_function("document.querySelector('#warm pt-translation')?.textContent.includes('译')")
+        page.wait_for_function("document.querySelector('#warm pttranslation')?.textContent.includes('译')")
         page.evaluate("""() => {
           const list = document.querySelector('article').children;
           const index = Math.floor(list.length / 2);

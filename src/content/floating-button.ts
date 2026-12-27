@@ -2,7 +2,7 @@ import { t, type Text } from '@/lib/i18n';
 import { IDLE_PAGE_STATE, type PageState } from '@/lib/messages';
 import type { EffectiveSettings } from '@/lib/rules';
 import { DISPLAY_MODE_LABELS, saveSettings, type DisplayMode, type FloatingSide } from '@/lib/settings';
-import { createOverlay, icon, ICONS, isFullscreen } from './overlay';
+import { createOverlay, icon, ICONS, isFullscreen, OVERLAY_TAG } from './overlay';
 
 const CSS = `
 .dock{position:fixed;display:flex;align-items:center;gap:6px;touch-action:none;}
@@ -89,7 +89,8 @@ export class FloatingButton {
     separator.className = 'sep';
     this.settingsButton = this.menuButton('icon settings', icon(ICONS.settings), () => this.actions.openSettings());
     this.hideButton = this.menuButton('icon hide', icon(ICONS.close), () => this.actions.hideOnSite());
-    menu.append(this.retryButton, separator, this.settingsButton, this.hideButton);
+    menu.append(this.retryButton, separator, this.settingsButton);
+    if (location.hostname) menu.appendChild(this.hideButton);
 
     this.dock.append(this.ball, menu);
     surface.appendChild(this.dock);
@@ -119,6 +120,7 @@ export class FloatingButton {
 
   destroy() {
     this.stopWatching();
+    this.unwatchExit();
     this.overlay.remove();
   }
 
@@ -157,9 +159,10 @@ export class FloatingButton {
 
   private apply() {
     this.dock.className = `dock ${this.settings.floatingButtonSide}`;
-    this.dock.style.top = `${this.settings.floatingButtonTop * 100}vh`;
+    this.dock.style.top = `clamp(0px, ${this.settings.floatingButtonTop * 100}vh, 100vh - ${BALL_SIZE}px)`;
     if (this.wanted === this.visible) return;
     this.visible = this.wanted;
+    this.unwatchExit();
     if (this.visible) {
       // During fullscreen the ball is neither put on the page nor taken off it; sync does that on the way out.
       this.sync();
@@ -175,15 +178,20 @@ export class FloatingButton {
         return;
       }
       this.dock.hidden = true;
-      const leave = () => {
-        if (isFullscreen()) return;
-        document.removeEventListener('fullscreenchange', leave);
-        document.removeEventListener('webkitfullscreenchange', leave);
-        if (!this.visible) this.overlay.remove();
-      };
-      document.addEventListener('fullscreenchange', leave);
-      document.addEventListener('webkitfullscreenchange', leave);
+      document.addEventListener('fullscreenchange', this.onExit);
+      document.addEventListener('webkitfullscreenchange', this.onExit);
     }
+  }
+
+  private onExit = () => {
+    if (isFullscreen()) return;
+    this.unwatchExit();
+    if (!this.visible) this.overlay.remove();
+  };
+
+  private unwatchExit() {
+    document.removeEventListener('fullscreenchange', this.onExit);
+    document.removeEventListener('webkitfullscreenchange', this.onExit);
   }
 
   private stopWatching() {
@@ -205,16 +213,34 @@ export class FloatingButton {
   };
 
   private coversVideo(): boolean {
-    const top = this.settings.floatingButtonTop * window.innerHeight;
+    const top = Math.max(0, Math.min(this.settings.floatingButtonTop * innerHeight, innerHeight - BALL_SIZE));
     const onRight = this.settings.floatingButtonSide === 'right';
     const left = onRight ? window.innerWidth - BALL_SIZE : 0;
     const right = onRight ? window.innerWidth : BALL_SIZE;
-    for (const video of document.querySelectorAll('video')) {
-      const rect = video.getBoundingClientRect();
-      if (rect.width < MIN_VIDEO_SIZE || rect.height < MIN_VIDEO_SIZE) continue;
-      if (rect.right > left && rect.left < right && rect.bottom > top && rect.top < top + BALL_SIZE) return true;
-    }
-    return false;
+    const overlaps = (root: Document | ShadowRoot) => {
+      for (const video of root.querySelectorAll('video')) {
+        const rect = video.getBoundingClientRect();
+        if (rect.width < MIN_VIDEO_SIZE || rect.height < MIN_VIDEO_SIZE) continue;
+        if (rect.right > left && rect.left < right && rect.bottom > top && rect.top < top + BALL_SIZE) return true;
+      }
+      return false;
+    };
+    if (overlaps(document)) return true;
+    // Only inspect components under the dock. A full walk on every scroll
+    // would be especially expensive in infinite feeds.
+    const seen = new Set<ShadowRoot>();
+    const x = left + BALL_SIZE / 2;
+    const y = top + BALL_SIZE / 2;
+    const covered = (root: Document | ShadowRoot): boolean => {
+      for (const el of root.elementsFromPoint(x, y)) {
+        const shadow = el.shadowRoot;
+        if (!shadow || el.localName === OVERLAY_TAG || seen.has(shadow)) continue;
+        seen.add(shadow);
+        if (overlaps(shadow) || covered(shadow)) return true;
+      }
+      return false;
+    };
+    return covered(document);
   }
 
   private onPointerDown = (event: PointerEvent) => {

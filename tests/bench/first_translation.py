@@ -24,7 +24,7 @@ def main(ext):
               window.first = null;
               const p = document.querySelector('#p0');
               const observer = new MutationObserver(() => {
-                if (!p.querySelector('pt-translation')?.textContent.includes('译:')) return;
+                if (!p.querySelector('pttranslation')?.textContent.includes('译:')) return;
                 window.first = performance.now() - window.started;
                 observer.disconnect();
               });

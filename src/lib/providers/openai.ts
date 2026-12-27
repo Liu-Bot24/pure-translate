@@ -1,6 +1,6 @@
 import { parseHeaders } from '../settings';
 import { chatParams, IMAGE_SYSTEM_PROMPT, imageInstruction, type ChatFunction } from './llm';
-import { count, dataUrl, ProviderError, requestJson, trimUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
+import { count, dataUrl, ProviderError, requestJson, providerUrl, withoutThinking, type CallUsage, type ImageRequest, type ProviderCall } from './types';
 import { t } from '../i18n';
 import { requestChat, streamError, type ChatReply } from './chat-request';
 
@@ -22,12 +22,11 @@ export function openAiUsage(usage: OpenAiUsage | undefined): CallUsage {
 }
 
 export function chatCompletionsUrl(baseUrl: string): string {
-  const trimmed = trimUrl(baseUrl);
-  return trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`;
+  return providerUrl(baseUrl, '/chat/completions');
 }
 
 export function modelsUrl(baseUrl: string): string {
-  return `${trimUrl(baseUrl).replace(/\/chat\/completions$/, '')}/models`;
+  return providerUrl(baseUrl, '/chat/completions', true);
 }
 
 function authHeaders(call: Pick<ProviderCall, 'apiKey' | 'provider'>): Record<string, string> {
@@ -86,6 +85,7 @@ async function sendOpenAi(call: ProviderCall, system: string, user: unknown): Pr
     url: chatCompletionsUrl(call.provider.baseUrl),
     label,
     timeoutSec: call.provider.timeoutSec,
+    image: Array.isArray(user),
     gate: call.gate,
     init: (stream) => ({
       method: 'POST',

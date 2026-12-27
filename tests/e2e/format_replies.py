@@ -51,7 +51,7 @@ def verify(env, mode):
     check = lambda label, passed: e.check(mode + ' ' + label, passed)
     page.evaluate("window.saved = document.querySelector('main').cloneNode(true)")
     env.set_active(page, True)
-    page.wait_for_function("!document.querySelector('pt-spinner') && document.body.innerText.includes('售票处')", timeout=10000)
+    page.wait_for_function("!document.querySelector('ptspinner') && document.body.innerText.includes('售票处')", timeout=10000)
     page.wait_for_timeout(420)
     state = env.state(page)
     text = page.locator('#one').inner_text()

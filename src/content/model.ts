@@ -1,5 +1,8 @@
-/** Custom tag for injected translations: page CSS aimed at div/span/p never matches it. */
-export const TRANSLATION_TAG = 'pt-translation';
+/** Hyphenless HTML names cannot be pending custom elements or be upgraded
+ * by the page. They avoid both :not(:defined) and global div/span/p styles. */
+export const TRANSLATION_TAG = 'pttranslation';
+export const SPINNER_TAG = 'ptspinner';
+export const ERROR_TAG = 'pterror';
 export const STYLE_ELEMENT_ID = 'pure-translate-style';
 export const CUSTOM_STYLE_ELEMENT_ID = 'pure-translate-custom-style';
 
@@ -19,6 +22,10 @@ export interface Part {
   media: boolean;
   /** Verbatim code or emoji for the separate reader. */
   words?: string;
+  /** Only these descendants were visible when the placeholder was read. */
+  copyNodes?: ReadonlySet<Node>;
+  /** Component trees that supply slots for these local words. */
+  copyRoots?: ReadonlySet<ShadowRoot>;
 }
 
 /** An original text run, before whitespace folding or substitution of formatting tags. */

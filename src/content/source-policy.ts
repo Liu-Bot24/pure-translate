@@ -1,4 +1,4 @@
-import { parentAcross, type PlayerBoundary } from './player-boundary';
+import { parentAcross, renderedIn, type PlayerBoundary } from './player-boundary';
 import type { SiteRule } from './site-rules';
 
 const PRIVATE_AUTOCOMPLETE = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-\S+|webauthn)(?=\s|$)/i;
@@ -68,8 +68,37 @@ function emptyClip(path: string): boolean {
   return false;
 }
 
+const FULLY_CLEAR = /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/;
+
+export function usesTextBackground(style: CSSStyleDeclaration): boolean {
+  return !!style.backgroundClip?.includes('text') &&
+    (style.backgroundImage !== 'none' || !FULLY_CLEAR.test(style.backgroundColor));
+}
+
+export function clearFill(style: CSSStyleDeclaration): boolean {
+  return FULLY_CLEAR.test(style.webkitTextFillColor || style.color);
+}
+
+/** Check the glyph, not the whole container. A child can supply its own
+ * visible ink. A clipped gradient or a stroke can paint transparent text. */
+export function concealedText(owner: Element, style: CSSStyleDeclaration): boolean {
+  if (style.fontSize === '0px') return true;
+  if (!clearFill(style)) return false;
+  if (parseFloat(style.webkitTextStrokeWidth) > 0 && !FULLY_CLEAR.test(style.webkitTextStrokeColor)) return false;
+  // A sharp, centered shadow can paint the entire glyph. Blurred
+  // shadows are commonly deliberate spoilers and remain protected.
+  const ink = style.textShadow?.match(/^((?:rgb|rgba)\([^)]+\)) 0px 0px 0px$/);
+  if (ink && !FULLY_CLEAR.test(ink[1]!)) return false;
+  for (let at: Element | null = owner; at; at = renderedIn(at)) {
+    const paint = at === owner ? style : getComputedStyle(at);
+    if (usesTextBackground(paint)) return false;
+  }
+  return true;
+}
+
 export function concealedByStyle(style: CSSStyleDeclaration): boolean {
-  if (style.opacity === '0' || style.contentVisibility === 'hidden') return true;
+  if (style.opacity === '0' || style.contentVisibility === 'hidden' ||
+      /(?:^|\s)opacity\(0%?\)(?:$|\s)/.test(style.filter)) return true;
   if (emptyClip(style.clipPath)) return true;
   if (!style.clip || style.clip === 'auto' || (style.position !== 'absolute' && style.position !== 'fixed')) return false;
   const edges = /^rect\(([-.\d]+)px, ([-.\d]+)px, ([-.\d]+)px, ([-.\d]+)px\)$/.exec(style.clip);
@@ -92,11 +121,19 @@ export function closestAcross(node: Node, selector: string): Element | null {
  * A trusted shortcut can override only the document and editor markers that
  * already existed at that keystroke, never a new or nested opt-out. */
 export function inputScope(element: HTMLElement) {
-  const roots: Element[] = [element, document.body, document.documentElement].filter(Boolean);
+  return explicitScope(element, true);
+}
+
+/** An image command may ignore only pre-existing document-wide markers,
+ * never a marker on the picture or its own container. */
+export function explicitScope(element: HTMLElement, includeEditor = false) {
+  const roots: Element[] = [document.body, document.documentElement].filter(Boolean);
+  if (includeEditor) roots.push(element);
   const attribute = roots.filter(el => el.matches(OPT_OUT_ATTRIBUTE));
   const cssClass = roots.filter(el => el.matches(OPT_OUT_CLASS));
   return {
     element,
+    image: !includeEditor,
     allows: (el: Element) => (!el.matches(OPT_OUT_ATTRIBUTE) || attribute.includes(el)) &&
       (!el.matches(OPT_OUT_CLASS) || cssClass.includes(el)),
   };
@@ -140,11 +177,11 @@ export function renderedSource(node: Node, rule?: SiteRule, scan?: (host: Elemen
 export function editorSource(node: Node, guard: PlayerBoundary, rule?: SiteRule, input?: InputScope): boolean {
   if (input && !input.element.contains(node)) return false;
   if (!node.isConnected || guard.isInside(node) || (rule?.include && !closestAcross(node, rule.include))) return false;
-  // Only the text's own font matters: an inner editor can restore a
-  // visible font underneath a zero-size outer wrapper.
+  // Check ink and font on the actual text. An inner editor can restore
+  // visible lettering underneath a transparent or zero-size wrapper.
   const owner = node instanceof Text ? (node.assignedSlot ?? parentAcross(node)) :
     node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ? node : null;
-  if (owner && getComputedStyle(owner).fontSize === '0px') return false;
+  if (owner && concealedText(owner, getComputedStyle(owner))) return false;
   if (!renderedSource(node, rule, owner => {
     for (let el: Element | null = owner instanceof Element ? owner : owner.host; el; el = el.parentElement) {
       if (!visible(el, rule, input) || PRIVATE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') ?? '')) return false;
@@ -153,8 +190,10 @@ export function editorSource(node: Node, guard: PlayerBoundary, rule?: SiteRule,
   })) return false;
   for (let at = node instanceof Element ? node : parentAcross(node); at; at = parentAcross(at)) {
     if (!visible(at, rule, input) || PRIVATE_AUTOCOMPLETE.test(at.getAttribute('autocomplete') ?? '')) return false;
-    if (at instanceof HTMLInputElement && !plainField(at)) return false;
-    if (at.matches('script,style,template,svg,canvas') || SCREEN_READER_ONLY.test(at.getAttribute('class') ?? '')) return false;
+    const image = input?.image && at === input.element && at === node;
+    if (at instanceof HTMLInputElement && !plainField(at) && !(image && at.type === 'image')) return false;
+    if ((at instanceof HTMLCanvasElement && !image) || at.matches('script,style,template,svg') ||
+        SCREEN_READER_ONLY.test(at.getAttribute('class') ?? '')) return false;
   }
   return true;
 }

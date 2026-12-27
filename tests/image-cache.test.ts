@@ -3,11 +3,31 @@ import { expect, it, vi } from 'vitest';
 import { TranslationService } from '../src/lib/translation-service';
 import { DEFAULT_SETTINGS, createProvider, createModel } from '../src/lib/settings';
 import { resolveSettings } from '../src/lib/rules';
+import { CancelledError } from '../src/lib/providers/types';
+import { loadImage } from '../src/lib/image';
 
 const pixels = vi.hoisted(() => ({ data: 'AA==' }));
 vi.mock('../src/lib/image', () => ({
   loadImage: vi.fn(async () => ({ mime: 'image/png', base64: pixels.data })),
 }));
+
+it('rejects a stale card engine before reading any pixels when images are off', async () => {
+  const service = new TranslationService();
+  const settings = resolveSettings({ ...DEFAULT_SETTINGS, imageEngine: '' }, 'https://page.invalid');
+  vi.mocked(loadImage).mockClear();
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  try {
+    await expect(service.translateImage('https://page.invalid/no.png', settings, {
+      engine: DEFAULT_SETTINGS.imageEngine,
+    })).rejects.toBeInstanceOf(CancelledError);
+    expect(loadImage).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('reuses the same image bytes and refetches changed content at a stable address', async () => {
   const service = new TranslationService();
   const provider = {

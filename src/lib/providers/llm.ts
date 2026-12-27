@@ -2,7 +2,7 @@ import type { Language } from '../languages';
 import { hasMarkup } from '../markup';
 import { buildSystemPrompt } from '../prompts';
 import { parseJsonObject } from '../settings';
-import { ReplyFormatError, translateParts, type ProviderCall, type TranslateRequest } from './types';
+import { ReplyFormatError, structuredReply, translateParts, type ProviderCall, type TranslateRequest } from './types';
 import { confirmedTranslation, punctuatedStrings } from './array-punctuation';
 import { t } from '../i18n';
 
@@ -28,9 +28,7 @@ export function chatParams(call: ProviderCall) {
 
 /** Extracts the translated array from a model reply; null when it does not match the request. */
 export function parseLlmReply(reply: string, expected: number): string[] | null {
-  const text = reply
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .trim()
+  const text = structuredReply(reply)
     .replace(/^```[a-z]*\s*|\s*```$/gi, '');
   // Several items coming back in the right number are a strong sign of an answer, so words
   // around the array are let pass. For one item an array quoted inside an apology would count

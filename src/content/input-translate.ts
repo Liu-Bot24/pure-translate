@@ -1,7 +1,11 @@
+import { browser } from 'wxt/browser';
 import { sendChecked } from './dispatch';
 import type { PageTranslator } from './page-translator';
 import { inputScope, plainField, type InputScope } from './source-policy';
 import { selectionFor, textNodesIn } from './selection-range';
+import {
+  EDITING_EDGE, EMBEDDED, READ_ONLY, holdsRange, replaceSelection, selectForEdit, slateEditor, typingDelay,
+} from './editor-edit';
 import { t } from '@/lib/i18n';
 import type { TranslateResponse } from '@/lib/messages';
 import type { EffectiveSettings } from '@/lib/rules';
@@ -15,16 +19,14 @@ const CSS = `
 `;
 
 const ERROR_TOAST_MS = 4000;
+let nextInputJob = 0;
 const IS_MAC = /Mac/i.test(navigator.userAgent);
-const READ_ONLY = '[aria-readonly="true" i],[aria-disabled="true" i]';
-const EDITING_EDGE = 'a[href],img,[contenteditable="false" i]';
-const EMBEDDED = EDITING_EDGE + ',' + READ_ONLY + ',[role="link" i],[role="button" i],button,input,textarea,select,' +
-  'svg,video,audio,canvas,iframe,object,embed,[data-lexical-decorator]';
 
 interface Target {
   element: HTMLElement;
   nodes(): Node[];
   read(): string;
+  prepare?(valid: () => boolean): Promise<boolean>;
   write(translation: string, valid: () => boolean): void;
 }
 
@@ -84,14 +86,53 @@ function editableTarget(element: HTMLElement): Target | null {
     const last = nodes[nodes.length - 1]!;
     if (right) range.setEnd(last, last.length);
   }
+  const atCaret = () => element.contains(range.commonAncestorContainer) && selection.isCollapsed &&
+    !!selection.focusNode && range.isPointInRange(selection.focusNode, selection.focusOffset);
+  const draft = element.matches('.DraftEditor-root .public-DraftEditor-content') &&
+    element.querySelector('[data-contents="true"] [data-block="true"] [data-offset-key]') !== null;
+  const slate = slateEditor(element);
+  // Measuring a paragraph also schedules selectionchange. Let Slate's
+  // 100 ms selection throttle expire with the caret still collapsed.
+  const selectAfter = slate ? performance.now() + 110 : 0;
+  const selected = () => holdsRange(selection, range);
+  let previous: Range | undefined;
+  const restore = () => {
+    if (!previous || !selected() || deepActiveElement() !== element || !element.contains(previous.startContainer)) return;
+    selection.removeAllRanges();
+    selection.addRange(previous);
+  };
   return {
     element,
+    prepare: draft || slate ? async valid => {
+      const remaining = selectAfter - performance.now();
+      if (remaining > 0) await new Promise(resolve => window.setTimeout(resolve, remaining));
+      if (!atCaret() || !valid() || document.hidden) return false;
+      previous = selection.getRangeAt(0).cloneRange();
+      if (await selectForEdit(selection, range) && selected() && !document.hidden && valid()) return true;
+      restore();
+      return false;
+    } : undefined,
     nodes: () => element.contains(range.commonAncestorContainer) &&
       !objects().some(node => range.intersectsNode(node)) ? textNodesIn(range) : [],
     read: () => range.toString(),
     write: (translation, valid) => {
-      if (!element.contains(range.commonAncestorContainer) || !selection.isCollapsed ||
-          !selection.focusNode || !range.isPointInRange(selection.focusNode, selection.focusOffset)) return;
+      if (slate) {
+        if (selected() && slateEditor(element)) replaceSelection(element, selection, range, translation, valid);
+        window.setTimeout(restore, 0);
+        return;
+      }
+      if (draft) {
+        if (!selected()) return;
+        // React's Draft editor handles textInput as one undoable edit. A
+        // page accepting, rejecting or redirecting it must never get a second write.
+        const input = new InputEvent('textInput', { data: translation, bubbles: true, cancelable: true });
+        if (element.dispatchEvent(input) && valid() && selected()) document.execCommand('insertText', false, translation);
+        // A rejected replacement must not leave a whole paragraph selected.
+        // Wait until the controlled editor has applied any accepted change.
+        window.setTimeout(restore, 0);
+        return;
+      }
+      if (!atCaret()) return;
       // Lexical holds a selection of its own. A bare insertText can be
       // rolled back before it sees the DOM selection change. Let it apply
       // the exact replacement range without first moving the user's caret.
@@ -105,9 +146,11 @@ function editableTarget(element: HTMLElement): Target | null {
         if (!element.dispatchEvent(before) || !valid() || !selection.isCollapsed ||
             selection.focusNode !== focusNode || selection.focusOffset !== focusOffset) return;
       }
+      previous = selection.getRangeAt(0).cloneRange();
       selection.removeAllRanges();
       selection.addRange(range);
-      document.execCommand('insertText', false, translation);
+      replaceSelection(element, selection, range, translation, valid);
+      if (selected() && valid()) restore();
     },
   };
 }
@@ -141,7 +184,7 @@ export class InputTranslator {
   private overlay = createOverlay(CSS);
   private toast: HTMLElement | null = null;
   private toastTimer: number | undefined;
-  private busy = false;
+  private pending?: { field: HTMLElement; job: string };
   private listening = false;
 
   constructor(private settings: EffectiveSettings, private readonly policy: Pick<PageTranslator, 'allowedSelection'>) {
@@ -149,13 +192,14 @@ export class InputTranslator {
   }
 
   updateSettings(next: EffectiveSettings) {
+    if (next.inputLang !== this.settings.inputLang) this.cancel();
     this.settings = next;
     this.listen(!!next.inputLang);
   }
 
   destroy() {
     this.listen(false);
-    this.hideToast();
+    this.cancel();
     this.overlay.remove();
   }
 
@@ -163,11 +207,39 @@ export class InputTranslator {
   private listen(on: boolean) {
     if (on === this.listening) return;
     this.listening = on;
-    if (on) document.addEventListener('keydown', this.onKeyDown, { capture: true });
-    else document.removeEventListener('keydown', this.onKeyDown, { capture: true });
+    const method = on ? 'addEventListener' : 'removeEventListener';
+    document[method]('keydown', this.onKeyDown as EventListener, { capture: true });
+    document[method]('fullscreenchange', this.onFullscreen);
+    document[method]('webkitfullscreenchange', this.onFullscreen);
   }
 
+  private onFullscreen = () => {
+    if (isFullscreen()) this.cancel();
+  };
+
+  private detach() {
+    this.pending?.field.removeEventListener('blur', this.cancel);
+    this.pending?.field.removeEventListener('input', this.cancel);
+    this.pending?.field.removeEventListener('compositionstart', this.cancel);
+    this.pending = undefined;
+  }
+
+  // A second draft must not wait for a stale request. A late response
+  // cannot dismiss the new toast or write to a field that regained focus.
+  cancel = () => {
+    const job = this.pending?.job;
+    this.detach();
+    this.hideToast();
+    if (!job) return;
+    try {
+      void browser.runtime.sendMessage({ type: 'cancelRequests', job }).catch(() => undefined);
+    } catch {
+      // During reload the old runtime can be gone already.
+    }
+  };
+
   private onKeyDown = (event: KeyboardEvent) => {
+    if (event.isTrusted && event.key === 'Escape' && !event.isComposing) this.cancel();
     if (!event.isTrusted || !this.settings.inputLang || event.isComposing || pressedShortcut(event) !== this.settings.inputShortcut) return;
     // The page took the key for itself first.
     if (event.defaultPrevented) return;
@@ -184,34 +256,55 @@ export class InputTranslator {
     // Taken: the page does not act on it as well.
     event.preventDefault();
     event.stopPropagation();
-    if (event.repeat || this.busy) return;
+    if (event.repeat || this.pending?.field === element) return;
+    this.cancel();
     void this.translate(target, text, scope);
   };
 
   private async translate(target: Target, text: string, scope: InputScope) {
     const address = location.href;
     const targetLang = this.settings.inputLang;
-    const valid = () => this.listening && this.settings.inputLang === targetLang && location.href === address &&
-      !isFullscreen() && focusedEditable() === target.element && this.policy.allowedSelection(target.nodes(), true, scope) &&
+    const job = `input#${++nextInputJob}`;
+    const valid = () => this.listening &&
+      this.settings.inputLang === targetLang && location.href === address &&
+      !document.hidden && !isFullscreen() && focusedEditable() === target.element && this.policy.allowedSelection(target.nodes(), true, scope) &&
       target.read() === text;
-    this.busy = true;
+    this.pending = { field: target.element, job };
+    target.element.addEventListener('blur', this.cancel);
+    target.element.addEventListener('input', this.cancel);
+    target.element.addEventListener('compositionstart', this.cancel);
     this.showToast(target.element, t('翻译中…'), false);
     const source = text.trim();
     const { parts, lines } = splitLines(source);
     let response: TranslateResponse;
     try {
-      response = await sendChecked({ type: 'translate', texts: lines, scene: 'input', targetLang }, valid);
+      response = await sendChecked({ type: 'translate', texts: lines, scene: 'input', targetLang, job },
+        () => this.pending?.job === job && valid());
     } catch (error) {
       response = { ok: false, error: (error as Error).message };
     }
-    this.busy = false;
+    if (this.pending?.job !== job) return;
+    const translation = response?.ok ? joinLines(parts, lines, response.translations) : '';
+    // Never move the selection until the history boundary has actually passed.
+    let delay = typingDelay(target.element);
+    while (delay && response?.ok && translation.trim() !== source && valid()) {
+      await new Promise(resolve => window.setTimeout(resolve, delay));
+      if (this.pending?.job !== job) return;
+      if (document.hidden) return this.cancel();
+      delay = typingDelay(target.element);
+    }
+    if (target.prepare && response?.ok && translation.trim() !== source && valid()) {
+      const ready = await target.prepare(() => this.pending?.job === job && valid());
+      if (this.pending?.job !== job) return;
+      if (!ready) return this.cancel();
+    }
+    this.detach();
     if (!valid() || (response && !response.ok && response.frameBlocked)) return this.hideToast();
     if (!response?.ok) {
       this.showToast(target.element, t('翻译失败：{error}', { error: response?.error ?? t('未知错误') }), true);
       return;
     }
     this.hideToast();
-    const translation = joinLines(parts, lines, response.translations);
     // Already in that language: rewriting the very same words would only move the caret and add an undo step.
     if (translation.trim() === source) return;
     target.write(text.replace(source, () => translation), valid);
