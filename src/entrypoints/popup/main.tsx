@@ -1,11 +1,12 @@
 import '@/styles/ui.css';
 import { render } from 'preact';
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { browser } from 'wxt/browser';
 import { languageForLocale, LANGUAGES } from '@/lib/languages';
 import { IDLE_PAGE_STATE, type TabState, type Usage } from '@/lib/messages';
 import { allPrompts, promptName } from '@/lib/prompts';
-import { resolveEngine } from '@/lib/router';
+import { resolveEngine, retryChoices } from '@/lib/router';
+import { chooseRetry } from '@/content/retry-menu';
 import { autoTranslatePatch, engineForScene, resolveSettings, scopedPatch, startsByItself } from '@/lib/rules';
 import { canReadContext, DISPLAY_MODE_LABELS, normalizeHost, PARAGRAPH_KEY_LABELS, siteMatches, type DisplayMode, type ParagraphKey } from '@/lib/settings';
 import { AUTHOR_LINK, EngineSelect, Icon, LanguageSelect, Segmented, Select, Switch } from '@/ui/components';
@@ -66,15 +67,23 @@ function App() {
   const [reading, setReading] = useState(false);
   const browserKeys = useBrowserShortcuts();
 
+  // A slow initial lookup must never overwrite a later click. Keep one
+  // polling chain per open popup; visibility/layout can change after "done".
+  const revision = useRef(0);
+  const applying = useRef(false);
   const refresh = useCallback(async (tabId: number) => {
-    setState((await browser.runtime.sendMessage({ type: 'getTabState', tabId })) as TabState);
+    if (applying.current) return;
+    const token = ++revision.current;
+    const next = await browser.runtime.sendMessage({ type: 'getTabState', tabId }) as TabState;
+    if (token === revision.current && next) {
+      setState(next);
+      return next;
+    }
   }, []);
 
   useEffect(() => {
     void browser.tabs.query({ active: true, currentWindow: true }).then(([current]) => {
-      if (current?.id === undefined) return;
-      setTab({ id: current.id, url: current.url ?? '' });
-      void refresh(current.id);
+      if (current?.id !== undefined) setTab({ id: current.id, url: current.url ?? '' });
     });
   }, []);
 
@@ -82,19 +91,25 @@ function App() {
     if (settings) document.title = t('纯净翻译');
   }, [settings?.uiLanguage]);
 
-  // Progress keeps moving while the popup is open.
   useEffect(() => {
-    if (!tab || !state.active || (state.done + state.failed >= state.total && state.context !== 'pending')) return;
-    const timer = window.setInterval(() => void refresh(tab.id), POLL_MS);
-    return () => clearInterval(timer);
-  }, [tab, state.active, state.done, state.failed, state.total, state.context]);
-
-  // A layout check can finish a frame after the last translated item.
-  useEffect(() => {
-    if (!tab || !state.available || !state.translated || reading) return;
-    const timer = window.setTimeout(() => void refresh(tab.id), POLL_MS);
-    return () => clearTimeout(timer);
-  }, [tab, state.available, state.translated, settings?.displayMode, reading]);
+    if (!tab || reading) return;
+    let ended = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      const next = await refresh(tab.id).catch(() => undefined);
+      if (ended) return;
+      // A shortcut can have a paragraph in flight while whole-page mode is off.
+      const idle = next && next.done + next.failed >= next.total && next.context !== 'pending';
+      if (idle && !next.active && !next.translated && !next.separate && !next.failed) return;
+      const settled = idle && next.total > 0;
+      timer = window.setTimeout(poll, settled ? 3 * POLL_MS : POLL_MS);
+    };
+    void poll();
+    return () => {
+      ended = true;
+      clearTimeout(timer);
+    };
+  }, [tab, settings, reading, state.active, refresh]);
 
   if (!settings) return null;
   if (reading && tab) return <Reading tabId={tab.id} close={() => setReading(false)} />;
@@ -102,9 +117,17 @@ function App() {
   const host = safeHost(url);
   const effective = resolveSettings(settings, url);
 
-  const setActive = async (active: boolean) => {
-    if (!tab) return;
-    setState((await browser.runtime.sendMessage({ type: 'setTabState', tabId: tab.id, active })) as TabState);
+  const applyAction = async (active?: boolean) => {
+    if (!tab || applying.current) return;
+    ++revision.current;
+    applying.current = true;
+    try {
+      const message = active === undefined ? { type: 'restoreTab', tabId: tab.id } :
+        { type: 'setTabState', tabId: tab.id, active };
+      setState(await browser.runtime.sendMessage(message) as TabState);
+    } finally {
+      applying.current = false;
+    }
   };
 
   const scoped = (patch: Parameters<typeof scopedPatch>[2]) => update(scopedPatch(settings, url, patch));
@@ -122,10 +145,14 @@ function App() {
   const settled = state.total > 0 && state.done + state.failed >= state.total && state.context !== 'pending';
   // Every paragraph met so far was left alone, for being in the target language or one to skip:
   // say so, or the button seems to have done nothing.
-  const nothingToDo = state.active && settled && state.translated === 0 && state.failed === 0;
-  const restoreParagraphs = async () => {
+  const nothingToDo = state.active && settled && !state.lastError && !state.separate &&
+    state.translated === 0 && state.failed === 0;
+  const topFailures = state.failed - (state.frameFailures ?? 0);
+
+  const retry = (engine?: string) => {
     if (!tab) return;
-    setState((await browser.runtime.sendMessage({ type: 'restoreTab', tabId: tab.id })) as TabState);
+    void browser.runtime.sendMessage({ type: 'retryFailed', tabId: tab.id, engine, failureSet: state.failureSet })
+      .then(() => refresh(tab.id));
   };
 
   const toggleKeys = browserKeys['toggle-translation'];
@@ -162,7 +189,7 @@ function App() {
             type="button"
             class={`btn main ${state.active ? '' : 'primary'}`}
             disabled={!state.available}
-            onClick={() => void setActive(!state.active)}
+            onClick={() => void applyAction(!state.active)}
           >
             {!state.available ? t('此页面不支持翻译') : state.active ? t('显示原文') : t('翻译此页面')}
             {state.available && toggleKeys && <kbd class="main-key">{toggleKeys}</kbd>}
@@ -177,26 +204,30 @@ function App() {
           {!state.active && state.translated > 0 && (
             <div class="pop-progress">
               <span class="grow">{t('已单独翻译 {n} 段', { n: state.translated })}</span>
-              <button id="restore" type="button" class="btn sm" onClick={() => void restoreParagraphs()}>
+              <button id="restore" type="button" class="btn sm" onClick={() => void applyAction()}>
                 {t('还原')}
               </button>
             </div>
           )}
-          {state.active && state.total > 0 && !nothingToDo && (
+          {(state.active || state.failed > 0) && state.total > 0 && !nothingToDo && (
             <div class="pop-progress">
               <span class="track">
                 <span class="fill" style={{ width: `${percent}%` }} />
               </span>
               <span>{state.done} / {state.total}</span>
               {state.failed > 0 && (
-                <button
-                  id="retry"
-                  type="button"
-                  class="btn sm danger"
-                  onClick={() => tab && void browser.runtime.sendMessage({ type: 'retryFailed', tabId: tab.id }).then(() => refresh(tab.id))}
-                >
-                  {t('重试 {n} 段', { n: state.failed })}
-                </button>
+                <div class="retry-actions">
+                  <button id="retry" type="button" class="btn sm danger" onClick={() => retry()}>
+                    {t('重试 {n} 段', { n: state.failed })}
+                  </button>
+                  {topFailures > 0 && retryChoices(effective).length > 0 && (
+                    <button id="retry-model" type="button" class="btn sm" aria-haspopup="menu" aria-expanded="false"
+                      title={t('换模型重试')} aria-label={t('换模型重试')}
+                      onClick={e => { if (e.isTrusted) chooseRetry(e.currentTarget, effective, topFailures, retry); }}>
+                      {t('换模型')}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}

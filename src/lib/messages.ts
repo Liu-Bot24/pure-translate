@@ -15,6 +15,8 @@ export type BackgroundRequest =
       targetLang?: string;
       /** Overrides the engine configured for the scene. */
       engine?: string;
+      /** One user-selected destination for this failed page paragraph only. */
+      retryEngine?: string;
       contextKey?: string;
       title?: string;
       before?: string[];
@@ -55,7 +57,7 @@ export type BackgroundRequest =
   | { type: 'setTabState'; tabId: number; active: boolean }
   /** Puts back every paragraph that was translated by itself. */
   | { type: 'restoreTab'; tabId: number }
-  | { type: 'retryFailed'; tabId: number }
+  | { type: 'retryFailed'; tabId: number; engine?: string; failureSet?: string }
   /** Options page -> background */
   | { type: 'testEngine'; ref: string }
   | { type: 'listModels'; providerId: string }
@@ -98,10 +100,14 @@ export interface PageState {
   total: number;
   done: number;
   failed: number;
+  /** Identifies the displayed failures without sharing their contents. */
+  failureSet?: string;
   /** Paragraphs that have a translation to show, whether the whole page is translated or not. */
   translated: number;
   /** Completed translations that can be read without changing the page's layout. */
   separate: number;
+  /** Safe category for an embedded document. No provider message crosses frames. */
+  numericWarning?: boolean;
   lastError: string;
   context: ContextResult['status'] | 'pending' | 'none';
   contextSummary: string;
@@ -148,6 +154,8 @@ export interface TabState extends PageState {
   /** Whether the page can host the content script at all. */
   available: boolean;
   usage?: Usage;
+  /** Frame failures support an ordinary retry, never a silent change of provider. */
+  frameFailures?: number;
 }
 
 /** Background -> content script */
@@ -164,7 +172,7 @@ export type ContentRequest =
   | { type: 'setFullscreen'; on: boolean }
   /** The frame holding the focus says again whether its selection shows a translation. */
   | { type: 'reportSelection' }
-  | { type: 'retryFailed' }
+  | { type: 'retryFailed'; engine?: string; failureSet?: string }
   /** The menu targets one frame. The shortcut goes to the focused frame. */
   | { type: 'translateSelection'; fromMenu?: boolean }
   /** From the right-click menu on an image, to the frame it was clicked in. */

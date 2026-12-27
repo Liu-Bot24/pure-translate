@@ -166,6 +166,18 @@ export function measureLabel(node: Text, row: HTMLElement, range: Range): LabelB
     if (holder === row) break;
   }
   // Generated icons do not have a DOM box we can measure.
+  // An icon on a nested span can occupy either side of the label. Its
+  // position is not a DOM rect, so only reuse the measured text area.
+  for (let at: Element | null = parent; at && at !== row; at = renderedIn(at)) {
+    if (['::before', '::after'].some(pseudo => {
+      const paint = getComputedStyle(at!, pseudo);
+      return !/^(none|normal)$/.test(paint.content) && paint.display !== 'none';
+    })) {
+      left = Math.max(left, text.left);
+      right = Math.min(right, text.right);
+      break;
+    }
+  }
   const rtl = style.direction === 'rtl';
   for (const pseudo of ['::before', '::after']) {
     const decoration = getComputedStyle(row, pseudo);

@@ -16,7 +16,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SUITES = ('run_e2e', 'reload', 'request_boundaries', 'request_scope', 'privacy_channels',
           'menu_labels', 'safe_coverage', 'edit_properties', 'frame_properties', 'selection_ranges',
-          'format_replies', 'bilibili_scope', 'image_card', 'ui_history')
+          'format_replies', 'bilibili_scope', 'image_card', 'ui_history', 'retry_model', 'reader_safety', 'reader_layout', 'reader_state',
+          'reader_numbers', 'reader_dynamic_layout')
 EDITORS = ('real_editors', 'rich_editors')
 
 

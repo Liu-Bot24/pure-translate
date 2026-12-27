@@ -9,7 +9,7 @@ import { isChatModel } from '../src/lib/providers/registry';
 import { CancelledError, redact, type ProviderCall } from '../src/lib/providers/types';
 import { RateLimiter } from '../src/lib/rate-limit';
 import { autoTranslatePatch, dropEngines, resolveSettings, scopedPatch, startsByItself, urlMatches } from '../src/lib/rules';
-import { engineChoices, HealthTracker, imageEngineChoices, imageTranslationOn, modelRef, resolveEngine } from '../src/lib/router';
+import { engineChoices, HealthTracker, imageEngineChoices, imageTranslationOn, modelRef, resolveEngine, retryChoices } from '../src/lib/router';
 import {
   BILIBILI_ID,
   BILIBILI_MODELS,
@@ -418,6 +418,58 @@ describe('prompts', () => {
     });
     expect(parseNotes('no json here')).toBeNull();
     expect(parseNotes('{"summary":""}')).toBeNull();
+  });
+});
+
+describe('a one-off retry of a failed page passage', () => {
+  it('offers enabled alternatives with sibling models first and no aliases or pools', () => {
+    const settings = withProviders([llm('a'), llm('off', { enabled: false })], { pageEngine: 'provider:a' });
+    const choices = retryChoices(settings).map(c => c.ref);
+    expect(choices[0]).toBe('model:a/m2');
+    expect(choices).not.toContain('model:a/m1');
+    expect(choices.some(ref => ref.includes('off/') || ref.startsWith('pool:'))).toBe(false);
+    expect(retryChoices({ ...settings, providers: [llm('a', { models: [createModel('m1')] })] })).toEqual([]);
+    const index = retryChoices(DEFAULT_SETTINGS).map(c => c.ref);
+    expect(index[0]).toBe(modelRef(BILIBILI_ID, 'Index-Translate-9B'));
+    expect(index).not.toContain(DEFAULT_SETTINGS.pageEngine);
+  });
+
+  it('uses the site rule and target language but shares no cached result or surrounding content', async () => {
+    const settings = resolveSettings(withProviders([llm('a')], { pageEngine: 'model:a/m1', targetLang: 'ja',
+      rules: [{ id: 'r', name: 'example', enabled: true, matches: ['a.test'], action: 'inherit',
+        overrides: { pageEngine: 'model:a/m2' }, include: '', exclude: '', css: '', hideFloating: false }],
+    }), URL_A);
+    expect(settings.pageEngine).toBe('model:a/m2');
+    const service = new TranslationService();
+    let count = 0;
+    const calls = stubFetch(() => reply(['旅行案内' + (++count)]));
+    const ask = (engine?: string) => service.translate(['Travel tips'], settings, {
+      scene: 'page', retryEngine: engine, before: ['HiddenNeighbour'], title: 'HiddenTitle', around: 'HiddenParagraph',
+    });
+    expect(await ask()).toEqual(['旅行案内1']);
+    expect(await ask('model:a/m1')).toEqual(['旅行案内2']);
+    expect(await ask('model:a/m1')).toEqual(['旅行案内3']);
+    expect(await ask()).toEqual(['旅行案内1']);
+    expect(calls.map(c => c.body.model)).toEqual(['m2','m1','m1']);
+    expect(JSON.stringify(calls[1]!.body.messages)).not.toMatch(/HiddenNeighbour|HiddenTitle|HiddenParagraph/);
+    expect(JSON.stringify(calls[1]!.body.messages)).toContain('Japanese');
+    expect((await service.lookup(['Travel tips'], { ...settings, pageEngine: 'model:a/m1' }, { scene: 'page' }))).toEqual([null]);
+  });
+
+  it('does not fall back silently to another service for an invalid destination', async () => {
+    const settings = resolveSettings(withProviders([llm('a')], { pageEngine: 'provider:a' }), URL_A);
+    const service = new TranslationService();
+    const calls = stubFetch(() => reply(['不应发送']));
+    for (const engine of ['', 'model:a/removed', 'model:a/m1', 'provider:a', FREE_POOL_ENGINE]) {
+      await expect(service.translate(['Sample'], settings, { scene: 'page', retryEngine: engine })).rejects.toBeInstanceOf(CancelledError);
+    }
+    await expect(service.translate(['First', 'Second'], settings, {
+      scene: 'page', retryEngine: 'model:a/m2',
+    })).rejects.toBeInstanceOf(CancelledError);
+    await expect(service.translate(['Input'], settings, {
+      scene: 'input', retryEngine: 'model:a/m2',
+    })).rejects.toBeInstanceOf(CancelledError);
+    expect(calls).toHaveLength(0);
   });
 });
 

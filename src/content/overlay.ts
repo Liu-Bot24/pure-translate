@@ -18,7 +18,7 @@ export function isFullscreenElsewhere(): boolean {
 let around: Document[] | undefined;
 
 /** The documents around this one that it may read: they know of a fullscreen before any message arrives. */
-function readableAround(): Document[] {
+export function readableAround(): readonly Document[] {
   if (around) return around;
   around = [];
   for (let frame: Window = window; frame !== frame.parent; frame = frame.parent) {
@@ -95,9 +95,9 @@ export interface Overlay {
   contains(event: Event): boolean;
 }
 
-export function createOverlay(css: string): Overlay {
+export function createOverlay(css: string, mode: ShadowRootMode = 'open'): Overlay {
   const host = document.createElement(OVERLAY_TAG);
-  const root = host.attachShadow({ mode: 'open' });
+  const root = host.attachShadow({ mode });
   const style = document.createElement('style');
   style.textContent = OVERLAY_CSS + css;
   root.appendChild(style);

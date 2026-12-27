@@ -1,5 +1,7 @@
 import { t, type Text } from '@/lib/i18n';
 import { IDLE_PAGE_STATE, type PageState } from '@/lib/messages';
+import { retryChoices } from '@/lib/router';
+import { chooseRetry } from './retry-menu';
 import type { EffectiveSettings } from '@/lib/rules';
 import { DISPLAY_MODE_LABELS, saveSettings, type DisplayMode, type FloatingSide } from '@/lib/settings';
 import { createOverlay, icon, ICONS, isFullscreen, OVERLAY_TAG } from './overlay';
@@ -21,14 +23,16 @@ const CSS = `
 .dock.left .ball .dot{right:3px;}
 .ball .dot[hidden]{display:none;}
 .menu{display:none;align-items:center;gap:2px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:var(--shadow);font-size:12px;white-space:nowrap;}
-.dock:hover .menu,.dock:focus-within .menu{display:flex;}
+.dock:hover .menu,.dock:focus-within .menu,.menu:has(.retry-alt[aria-expanded=true]){display:flex;}
 .dock.dragging .menu{display:none;}
 .menu button{height:26px;padding:0 8px;display:flex;align-items:center;}
 .menu button.icon{padding:0 5px;color:var(--muted);}
 .menu .sep{width:1px;height:16px;background:var(--line);margin:0 2px;}
 .menu .mode.on{background:var(--fill);color:#fff;}
 .menu .retry{color:var(--danger);}
-.menu .retry[hidden]{display:none;}
+.menu .retry-alt{padding:0 8px;margin-left:-5px;}
+.menu .retry-alt::after{content:'';width:5px;height:5px;margin-top:-3px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);}
+.menu .retry[hidden],.menu .retry-alt[hidden]{display:none;}
 `;
 
 const MODE_BUTTONS: Record<DisplayMode, Text> = { bilingual: '双语', translationOnly: '译文^mode' };
@@ -41,7 +45,7 @@ const MIN_VIDEO_SIZE = 80;
 export interface FloatingActions {
   toggle(): void;
   setMode(mode: DisplayMode): void;
-  retry(): void;
+  retry(engine?: string, failureSet?: string): void;
   openSettings(): void;
   hideOnSite(): void;
 }
@@ -53,6 +57,7 @@ export class FloatingButton {
   private ball = document.createElement('button');
   private dot = document.createElement('span');
   private retryButton = document.createElement('button');
+  private retryAlt: HTMLButtonElement;
   private settingsButton: HTMLButtonElement;
   private hideButton: HTMLButtonElement;
   private modes = new Map<DisplayMode, HTMLButtonElement>();
@@ -85,11 +90,17 @@ export class FloatingButton {
     }
     this.retryButton = this.menuButton('retry', '', () => this.actions.retry());
     this.retryButton.hidden = true;
+    this.retryAlt = this.menuButton('retry-alt', '', () => {
+      const { failed, failureSet } = this.state;
+      if (failed) chooseRetry(this.retryAlt, this.settings, failed, engine => this.actions.retry(engine, failureSet));
+    });
+    this.retryAlt.setAttribute('aria-haspopup', 'menu');
+    this.retryAlt.setAttribute('aria-expanded', 'false');
     const separator = document.createElement('span');
     separator.className = 'sep';
     this.settingsButton = this.menuButton('icon settings', icon(ICONS.settings), () => this.actions.openSettings());
     this.hideButton = this.menuButton('icon hide', icon(ICONS.close), () => this.actions.hideOnSite());
-    menu.append(this.retryButton, separator, this.settingsButton);
+    menu.append(this.retryButton, this.retryAlt, separator, this.settingsButton);
     if (location.hostname) menu.appendChild(this.hideButton);
 
     this.dock.append(this.ball, menu);
@@ -132,6 +143,7 @@ export class FloatingButton {
     this.ball.style.setProperty('--progress', `${total > 0 ? Math.round(((done + failed) / total) * 100) : 0}%`);
     this.dot.hidden = failed === 0;
     this.retryButton.hidden = failed === 0;
+    this.retryAlt.hidden = !failed || !retryChoices(this.settings).length;
     for (const [id, button] of this.modes) button.classList.toggle('on', id === this.settings.displayMode);
     this.renderWording();
   }
@@ -145,6 +157,8 @@ export class FloatingButton {
     this.ball.title = t('{action}（可拖动）', { action: active ? t('显示原文') : t('翻译此页面') });
     this.retryButton.textContent = t('重试 {n} 段', { n: failed });
     this.retryButton.title = t('重试翻译失败的段落');
+    this.retryAlt.title = t('换模型重试');
+    this.retryAlt.setAttribute('aria-label', this.retryAlt.title);
     this.settingsButton.title = t('打开设置');
     this.hideButton.title = t('在此网站隐藏悬浮球（可在工具栏弹窗里恢复）');
     for (const [id, button] of this.modes) {

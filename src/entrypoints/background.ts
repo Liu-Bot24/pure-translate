@@ -186,7 +186,9 @@ export default defineBackground(() => {
         return true;
       }
       case 'frameScopeChanged':
-        if (tabId !== undefined && sender.frameId === 0) {
+        // An intermediate frame can also withdraw access. This asks only for
+        // another check of every parent, never grants permission by itself.
+        if (tabId !== undefined && sender.frameId !== undefined) {
           void sendToTab(tabId, { type: 'frameScopeChanged', topUrl: sender.tab?.url }).catch(() => undefined);
         }
         return false;
@@ -252,8 +254,12 @@ export default defineBackground(() => {
         return true;
       case 'retryFailed':
         if (!trusted) return false;
-        void sendToTab(message.tabId, { type: 'retryFailed' }).catch(() => undefined);
-        return false;
+        // The popup counts failures in the top document. A temporary
+        // provider choice must not reach additional, unlisted frames.
+        sendToTab(message.tabId, {
+          type: 'retryFailed', engine: message.engine, failureSet: message.failureSet,
+        }, message.engine === undefined ? undefined : 0).then(sendResponse, () => sendResponse(false));
+        return true;
       case 'testEngine':
         if (!trusted) return false;
         fullSettings()
@@ -556,19 +562,21 @@ async function onPageState(tabId: number, state: PageState): Promise<void> {
  * paragraph translated by itself inside a frame, a mail body for one, is unknown to it.
  */
 async function frameTranslations(tabId: number) {
-  const counts = { translated: 0, separate: 0 };
+  const counts = { translated: 0, separate: 0, total: 0, done: 0, failed: 0, mismatch: false, otherFailure: false };
   try {
     const results = await browser.scripting.executeScript({
       target: { tabId, allFrames: true },
-      func: () => {
-        const live = window.__pureTranslateContext;
-        return { translated: live?.countTranslations() ?? 0, separate: live?.countSeparate?.() ?? 0 };
-      },
+      func: async () => window.__pureTranslateContext?.frameProgress?.() ?? null,
     });
     for (const { frameId, result } of results) {
       if (!frameId || !result) continue;
       counts.translated += result.translated;
       counts.separate += result.separate;
+      counts.total += result.total;
+      counts.done += result.done;
+      counts.failed += result.failed;
+      counts.mismatch ||= result.mismatch;
+      counts.otherFailure ||= result.failed > 0 && !result.mismatch;
     }
   } catch {
     // A restricted page or a tab that just closed.
@@ -588,7 +596,11 @@ async function popupState(tabId: number): Promise<TabState> {
   let state = await getTabState(tabId, true);
   if (state.available) {
     const frames = await frameTranslations(tabId);
-    state = { ...state, translated: state.translated + (state.active ? 0 : frames.translated),
+    state = { ...state, translated: state.translated + frames.translated,
+      total: state.total + frames.total, done: state.done + frames.done,
+      failed: state.failed + frames.failed, frameFailures: frames.failed,
+      lastError: state.failed ? state.lastError : frames.otherFailure ? t('嵌入页面翻译失败，请重试。') :
+        state.lastError || (frames.mismatch ? t('部分译文的数字或符号与原文不符，已保留原文。') : ''),
       separate: state.separate + frames.separate };
   }
   return { ...state, usage: await usageOf(tabId) };

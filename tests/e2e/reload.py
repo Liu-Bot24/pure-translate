@@ -100,6 +100,43 @@ def exercise(ext, pending):
         p.close()
 
 
+def during_fullscreen(ext):
+    # Only this throwaway browser profile has the unpacked test extension.
+    with local_browser(ext) as env:
+        env.settings(displayMode='translationOnly',smartContext={'enabled':False},
+                     translateTitle=False,rules=[],range='all')
+        e.mock_replies.update({'Library news':'图书馆消息','Open settings':'打开设置'})
+        e.PAGES['/reload-inner']='<!doctype html><p id=story>Library news</p>'
+        other=env.base.replace('127.0.0.1','localhost')
+        e.PAGES['/screen-reload']=f'''<!doctype html><main><p id=story>Library news</p>
+            <iframe width=500 height=150 src="/reload-inner"></iframe>
+            <iframe width=500 height=150 src="{other}/reload-inner"></iframe>
+            <div role=dialog><nav><button>Open settings</button></nav></div></main>'''
+        p=env.open('/screen-reload')
+        env.set_active(p,True)
+        assert wait_for(p,lambda:env.state(p)['separate']==1 and p.locator('#story').inner_text()=='图书馆消息',4000)
+        assert len(p.frames)==3 and wait_for(p,lambda:all(
+            f.locator('#story').inner_text()=='图书馆消息' for f in p.frames[1:]),3300)
+        p.evaluate('document.documentElement.requestFullscreen()')
+        p.wait_for_timeout(380)
+        assert p.evaluate('!!document.fullscreenElement')
+        env.options.evaluate('()=>{setTimeout(()=>chrome.runtime.reload(),60)}')
+        p.wait_for_timeout(3890)
+        e.check('the ephemeral extension worker was reloaded while in fullscreen',
+                env.worker not in env.context.service_workers and p.evaluate('!!document.fullscreenElement'))
+        p.evaluate('document.exitFullscreen()')
+        e.check('after exit the retired instance leaves no old text, masks or reader styles',
+                wait_for(p,lambda:p.evaluate("""story.innerText==='Library news' &&
+                 !document.querySelector('style#pure-translate-style') &&
+                 [...CSS.highlights].every(([k,v])=>!k.startsWith('pt-label-') || !v.size)"""),3300))
+
+
+        for i,child in enumerate(p.frames[1:]):
+            e.check(('same-origin' if not i else 'cross-origin')+' frame sheds retired translations on fullscreen exit',
+                    wait_for(p,lambda:child.evaluate("""story.innerText==='Library news' &&
+                      !document.querySelector('style#pure-translate-style')"""),2600))
+
+
 def disabled_child(ext):
     with local_browser(ext) as env:
         env.settings(floatingButton=True,selectionMode='button',inputLang='en',smartContext={'enabled':False},rules=[])
@@ -138,6 +175,7 @@ def disabled_child(ext):
 
 if __name__=='__main__':
     disabled_child(Path(e.EXT))
+    during_fullscreen(Path(e.EXT))
     for pending in (False,True):
         exercise(Path(e.EXT),pending)
     print(f'{sum(e.results)}/{len(e.results)} passed')

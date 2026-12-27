@@ -81,16 +81,17 @@ function hoverWhileTyping({ load, document, window, focus }, n, focusMoved) {
 
 function fullscreenWording({ load, document, overlay }, n) {
   const control = Object.create(load('src/content/floating-button').FloatingButton.prototype);
-  for (const name of ['ball', 'dot', 'retryButton', 'settingsButton', 'hideButton']) control[name] = document.createElement('button');
+  for (const name of ['ball', 'dot', 'retryButton', 'retryAlt', 'settingsButton', 'hideButton']) control[name] = document.createElement('button');
   control.modes = new Map(['bilingual', 'translationOnly'].map(mode => [mode, document.createElement('button')]));
   control.settings = { displayMode: n % 2 ? 'bilingual' : 'translationOnly' };
-  const buttons = [control.retryButton, ...control.modes.values()];
+  const buttons = [control.retryButton, control.retryAlt, ...control.modes.values()];
   const original = 'before ' + n;
   for (const button of buttons) button.textContent = original;
   overlay.isFullscreen = () => true;
   try {
     control.setState({ active: n % 2 === 0, total: n + 4, done: n, failed: n % 3 });
     for (const button of buttons) assert.equal(button.textContent, original);
+    assert.equal(control.retryAlt.getAttribute('aria-label'), null, 'the alternate retry label must also wait');
   } finally {
     overlay.isFullscreen = () => false;
   }

@@ -91,9 +91,11 @@ function editableTarget(element: HTMLElement): Target | null {
   const draft = element.matches('.DraftEditor-root .public-DraftEditor-content') &&
     element.querySelector('[data-contents="true"] [data-block="true"] [data-offset-key]') !== null;
   const slate = slateEditor(element);
-  // Measuring a paragraph also schedules selectionchange. Let Slate's
-  // 100 ms selection throttle expire with the caret still collapsed.
-  const selectAfter = slate ? performance.now() + 110 : 0;
+  // Slate throttles selection changes for 100 ms. Measuring a paragraph just
+  // after typing can queue a trailing update that starts another interval.
+  // Wait with the caret collapsed, so beforeinput doesn't flush that update
+  // into the previous keystroke's undo batch. Network time counts too.
+  const selectAfter = slate ? performance.now() + 220 : 0;
   const selected = () => holdsRange(selection, range);
   let previous: Range | undefined;
   const restore = () => {

@@ -223,10 +223,16 @@ export function sameText(a: string, b: string): boolean {
   return a === b || fold(a) === fold(b);
 }
 
+export { changedQuantities } from './quantities';
+
+function normalizeFigures(text: string): string {
+  return text.replace(/[０-９％＄＋－，．：]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+}
+
 /** Only for ambiguous formatting or recovery. Ordinary translations may localize numbers. */
 export function changedFigures(source: string, result: string): boolean {
   if (!/\p{Nd}/u.test(source + result)) return false;
   const signature = (s: string) =>
-    s.match(/[\p{Sc}%‰]|[+\-−]?(?:\p{Nd}+(?:[.,:]\p{Nd}+)*)/gu)?.join('|') ?? '';
+    normalizeFigures(s).match(/[\p{Sc}%‰]|[+\-−]?(?:\p{Nd}+(?:[.,:]\p{Nd}+)*)/gu)?.join('|') ?? '';
   return signature(source) !== signature(result);
 }

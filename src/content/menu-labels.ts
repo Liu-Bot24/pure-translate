@@ -1,4 +1,5 @@
-import { alignedText, hasMarkup, stripMarkup } from '../lib/markup';
+import { alignedText, hasMarkup } from '../lib/markup';
+import { readingText } from './reading-text';
 import { measureLabel, passiveCovers, placeLabel, rowVisible, type Placement } from './menu-geometry';
 import type { Passage } from './model';
 import { isFullscreen, OVERLAY_TAG } from './overlay';
@@ -23,10 +24,14 @@ function renderedClosest(node: Node, selector: string): Element | null {
   return null;
 }
 
+export function explicitCommand(action: Element): boolean {
+  return action.matches(COMMAND) || (action instanceof HTMLAnchorElement && action.protocol === 'javascript:');
+}
+
 /** An action's URL alone does not carry its event handler. This also catches
  * confirmation pages rendered without a dialog or a surrounding form. */
 export function protectedAction(action: Element, inSentence = false): boolean {
-  if (action.matches(COMMAND)) return true;
+  if (explicitCommand(action)) return true;
   // A link to a guide or the terms in a form is still a navigation link.
   if (inSentence && !action.getAttribute('href')?.trim().startsWith('#')) return false;
   // An independent article or sidebar can live inside a dialog. Its ordinary
@@ -59,7 +64,10 @@ export function protectedLabel(passage: Passage): boolean {
   return !!renderedClosest(el, 'button,[role="button" i],[role="tab" i]');
 }
 
+type Group = { count: number; value: string };
+
 type Label = {
+  group: Group;
   output: Output;
   row: HTMLElement;
   node: Text;
@@ -209,18 +217,34 @@ export class MenuLabels {
     // Several actions may be delivered in one sentence. Only the existing
     // markup alignment can assign each translation to its own action.
     const runs = single ? [value] : alignedText(payload, value, sources.map(source => source.value));
+    const rowOf = (node: Text) => renderedClosest(node, LABEL_ACTION) ??
+      (output.passage.separateOnly ? focusControl(node) : null) ?? node.parentElement;
+    // A response with lost or reordered tags can still be read as a whole.
+    // Never assign the combined result to the first of several commands.
+    if (!runs && sources.length > 1) {
+      const first = rowOf(sources[0]!.node);
+      if (sources.some(({ node }) => rowOf(node) !== first)) return;
+    }
     const labels: Label[] = [];
+    const groups = new Map<HTMLElement, Group>();
     for (let i = 0; i < sources.length; i++) {
       const { node, value: source } = sources[i]!;
       if (!node.parentElement) continue;
-      const row = renderedClosest(node, LABEL_ACTION) ?? (output.passage.separateOnly ? focusControl(node) : null) ??
-        node.parentElement;
+      const row = rowOf(node);
       if (!(row instanceof HTMLElement)) continue;
-      const text = (runs ? runs[i]! : stripMarkup(value)).trim();
+      const raw = runs ? runs[i]! : readingText(output.passage, value);
+      const text = raw.trim();
       if (!text) continue;
-      labels.push({ output, row, node, source, value: text, plain: !!runs, look });
+      // Only draw a multi-run label when every part of that action fits.
+      // A hint keeps the spaces between runs but never combines two actions.
+      const group = groups.get(row) ?? { count: 0, value: '' };
+      groups.set(row, group);
+      group.count++;
+      group.value += raw;
+      labels.push({ output, row, node, source, value: text, plain: !!runs, look, group });
       if (!runs) break;
     }
+    if (groups.size === 1 && parts.size) labels[0]!.group.value = readingText(output.passage, value);
     if (labels.length) this.labels.set(output, labels);
   }
 
@@ -354,8 +378,12 @@ export class MenuLabels {
     this.frame = 0;
     const nodes: HTMLElement[] = [];
     const masks: Range[] = [];
-    const drawn: { text: HTMLElement; original?: HTMLElement; range?: Range; pos: Placement }[] = [];
+    const drawn: { text: HTMLElement; original?: HTMLElement; range?: Range; pos: Placement; label: Label }[] = [];
     let hint: Label | undefined;
+    const showHint = (label: Label) => {
+      const { row } = label;
+      if (!this.dismissed && (row.matches(':hover') || (!hint && row.matches(':focus-within'))) && rowVisible(row)) hint = label;
+    };
     try {
       if (this.host.parentNode !== document.documentElement || document.hidden || isFullscreen()) return this.restore();
       // Geometry is measured in viewport coordinates even on CSS-zoomed pages.
@@ -408,11 +436,8 @@ export class MenuLabels {
         const native = typeof this.host.showPopover === 'function' &&
           renderedClosest(row, 'dialog:modal,[popover]:popover-open');
         if (native) layers.add(native);
-        const showHint = () => {
-          if (!this.dismissed && (row.matches(':hover') || (!hint && row.matches(':focus-within'))) && rowVisible(row)) hint = label;
-        };
         if (!box) {
-          showHint();
+          showHint(label);
           continue;
         }
         const weight = getComputedStyle(parent).fontWeight;
@@ -424,7 +449,7 @@ export class MenuLabels {
         const pos = label.plain && !/[\r\n]/.test(value) && placeLabel(target, box, source.trim(), value,
           look.translationOnly, measure, !!this.ink?.supports(parent));
         if (!pos) {
-          showHint();
+          showHint(label);
           continue;
         }
         if (obstacles.length) {
@@ -432,7 +457,7 @@ export class MenuLabels {
           const right = Math.max(pos.x + pos.width, pos.pair ? pos.pair.x + pos.pair.width : 0);
           const bottom = pos.y + pos.line * (pos.stack ? 2 : 1);
           if (obstacles.some(b => b.left < right && b.right > left && b.top < bottom && b.bottom > pos.y)) {
-            showHint();
+            showHint(label);
             continue;
           }
         }
@@ -450,7 +475,7 @@ export class MenuLabels {
         };
         const original = pos.stack || pos.pair ? ink(source.trim(), pos.y, false) : undefined;
         const text = ink(value, pos.y + (pos.stack ? pos.line : 0), true);
-        drawn.push({ text, original, range: pos.mask ? range : undefined, pos });
+        drawn.push({ text, original, range: pos.mask ? range : undefined, pos, label });
       }
       for (const [el, position] of this.positions) {
         if (!observed.has(el)) {
@@ -458,7 +483,6 @@ export class MenuLabels {
           this.positions.delete(el);
         }
       }
-      if (hint) nodes.push(this.hint(hint));
       // The browser stacks dialogs and popovers by opening order. An existing
       // caption surface may be below a newly opened submenu's opaque background.
       if (layers.size && (!this.host.matches(':popover-open') || [...layers].some(el => !this.layers.has(el)))) {
@@ -473,18 +497,26 @@ export class MenuLabels {
       this.surface.replaceChildren(...nodes);
       // Confirm the actual font and coordinate system before covering any
       // original glyphs. A transformed root or a substituted font may differ.
-      const failed: HTMLElement[] = [];
-      for (const { text, original, range, pos } of drawn) {
+      const failed = new Set<HTMLElement>();
+      const fitted = new Map<Group, number>();
+      for (const { text, original, pos, label: { group } } of drawn) {
         const rect = text.getBoundingClientRect();
         if (!rect.width || !rect.height || Math.abs(rect.left - pos.x) > 1 ||
             Math.abs(rect.top - pos.y - (pos.stack ? pos.line : 0)) > 1 ||
             Math.abs(rect.width - pos.width) > 1 || Math.abs(rect.height - pos.line) > 1 ||
             text.scrollWidth > text.clientWidth + 1 || (original && original.scrollWidth > original.clientWidth + 1)) {
-          failed.push(text);
-          if (original) failed.push(original);
+          failed.add(text);
+        } else fitted.set(group, (fitted.get(group) ?? 0) + 1);
+      }
+      for (const { text, original, range, label } of drawn) {
+        const { group } = label;
+        if (failed.has(text) || fitted.get(group) !== group.count) {
+          if (failed.has(text)) showHint(label);
+          text.remove();
+          original?.remove();
         } else if (range) masks.push(range);
       }
-      for (const node of failed) node.remove();
+      if (hint) this.hint(hint);
       this.ink?.replace(masks);
       for (const a of this.motion) if (a.playState !== 'running') this.motion.delete(a);
       if (this.motion.size) this.schedule();
@@ -509,7 +541,7 @@ export class MenuLabels {
     tip.dataset.menuLabel = 'hint';
     tip.lang = label.look.language.code;
     tip.dir = label.look.language.rtl ? 'rtl' : 'ltr';
-    tip.textContent = label.value;
+    tip.textContent = label.group.value.trim();
     Object.assign(tip.style, {
       maxWidth: Math.min(360, innerWidth - 16) + 'px', width: 'max-content', whiteSpace: 'normal',
       overflowWrap: 'anywhere', font: '14px/1.4 system-ui,sans-serif', color: '#fff', background: '#222',
@@ -524,6 +556,5 @@ export class MenuLabels {
       box.bottom + 6 + height <= innerHeight ? box.bottom + 6 : box.top - height - 6;
     tip.style.left = Math.max(8, Math.min(beside ?? box.left, innerWidth - 8 - width)) + 'px';
     tip.style.top = Math.max(4, Math.min(y, innerHeight - height - 4)) + 'px';
-    return tip;
   }
 }

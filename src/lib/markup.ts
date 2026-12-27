@@ -59,9 +59,19 @@ export function parseMarkup(input: string, isKnown: (id: number) => boolean): Ma
   return root;
 }
 
+const markerId = (m: RegExpMatchArray) => m[3] ? 'x' + m[3] : m[1] + 'g' + m[2];
+
+/** Compare the same logical tags as alignedText, including paired HTML atoms. */
+export function sameMarkers(source: string, result: string): boolean {
+  const sequence = (s: string) => Array.from(s.matchAll(TOKEN_RE), markerId).join('|');
+  return sequence(source) === sequence(result);
+}
+
 /** Plain reading of a translation, for comparisons and copying. */
-export function stripMarkup(input: string): string {
-  return input.replace(new RegExp(TOKEN_RE.source, 'g'), '');
+export function stripMarkup(input: string, atom?: (id: number) => string): string {
+  if (!atom) return input.replace(TOKEN_RE, '');
+  // Insert verbatim local text after matching, so examples in code are never parsed as tags.
+  return input.replace(TOKEN_RE, (_match, _slash, _group, number) => number ? atom(Number(number)) : '');
 }
 
 /** Ids of the atoms a parsed translation still holds. */
@@ -96,7 +106,7 @@ export function alignedText(source: string, translated: string, originals: reado
     let start = 0;
     for (const m of input.matchAll(TOKEN_RE)) {
       words.push(input.slice(start, m.index));
-      tags.push(m[3] ? 'x' + m[3] : m[1] + 'g' + m[2]);
+      tags.push(markerId(m));
       start = m.index + m[0].length;
     }
     words.push(input.slice(start));

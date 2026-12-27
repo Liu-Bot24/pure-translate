@@ -10,7 +10,7 @@ import { createPlayerBoundary } from '@/content/player-boundary';
 import { ParagraphHotkey } from '@/content/paragraph-hotkey';
 import { documentOptedOut } from '@/content/source-policy';
 import { SelectionTranslator } from '@/content/selection';
-import type { BackgroundRequest, ContentRequest, FrameInit, ReadingEntry } from '@/lib/messages';
+import type { BackgroundRequest, ContentRequest, FrameInit, PageState, ReadingEntry } from '@/lib/messages';
 import { resolveSettings, scopedPatch, startsByItself } from '@/lib/rules';
 import { loadSettings, normalizeHost, onSettingsChanged, saveSettings } from '@/lib/settings';
 import { scriptLanguage } from '@/lib/text-filter';
@@ -25,10 +25,9 @@ declare global {
     /** Set while a live copy of this script runs here; an orphan from a reload reads as invalid. */
     __pureTranslateContext?: {
       readonly isValid: boolean;
-      countTranslations(): number;
-      countSeparate(): number;
-      readingEntries(): ReadingEntry[];
-      locateReading(id: number): boolean;
+      frameProgress?(): Promise<Pick<PageState, 'total' | 'done' | 'failed' | 'translated' | 'separate'> & { mismatch: boolean } | null>;
+      readingEntries(): ReadingEntry[] | Promise<ReadingEntry[]>;
+      locateReading(id: number): boolean | Promise<boolean>;
     };
   }
 }
@@ -44,7 +43,7 @@ export default defineContentScript({
     if (window.__pureTranslateContext?.isValid) return;
     const live: NonNullable<Window['__pureTranslateContext']> = {
       get isValid() { return ctx.isValid; },
-      countTranslations: () => 0, countSeparate: () => 0, readingEntries: () => [], locateReading: () => false,
+      readingEntries: () => [], locateReading: () => false,
     };
     window.__pureTranslateContext = live;
 
@@ -104,11 +103,26 @@ export default defineContentScript({
       },
       guard,
       () => autoStarted || !isTop,
+      () => { if (ctx.isValid) void send({ type: 'frameScopeChanged' }); },
     );
-    if (!isTop) live.countTranslations = () => translator.countShown();
-    if (!isTop) live.countSeparate = () => translator.state.separate;
-    live.readingEntries = () => translator.readingEntries();
-    live.locateReading = (id) => translator.locateReading(id);
+    // An embedding page can hide or revoke an iframe after all requests
+    // have finished. Check the entire current chain, even for a cached list.
+    const permitted = async () => {
+      if (!ctx.isValid || !translator.translating || isFullscreen()) return false;
+      const page = translator.pageRequested;
+      return await frameAllowed(!page, page) && ctx.isValid && translator.translating &&
+        translator.pageRequested === page && !isFullscreen();
+    };
+    if (!isTop) live.frameProgress = async () => {
+      if (!await permitted()) return null;
+      const { total, done, failed, separate, numericWarning } = translator.popupState();
+      // Only send counts and the warning category, never a response or page text.
+      return { total, done, failed, separate, translated: translator.countShown(), mismatch: !!numericWarning };
+    };
+    live.readingEntries = () => isTop ? translator.readingEntries() :
+      permitted().then(ok => ok ? translator.readingEntries() : []);
+    live.locateReading = (id) => isTop ? translator.locateReading(id) :
+      permitted().then(ok => ok && translator.locateReading(id));
     // Idle subframes have no periodic watchdog. A stale content script
     // must tear itself down before its first user interaction, not consume
     // a shortcut or mount a dead card after an update or disable.
@@ -126,7 +140,7 @@ export default defineContentScript({
             translator.setActive(!translator.active);
           },
           setMode: (displayMode) => void saveSettings(scopedPatch(stored, pageUrl, { displayMode })),
-          retry: () => translator.retryFailed(),
+          retry: (engine, failureSet) => translator.retryFailed(engine, failureSet),
           openSettings: () => void send({ type: 'openOptions' }),
           hideOnSite: () =>
             void saveSettings({ floatingHiddenSites: [...stored.floatingHiddenSites, normalizeHost(location.hostname)] }),
@@ -189,6 +203,7 @@ export default defineContentScript({
         selection.leftFullscreen();
         return;
       }
+      translator.enteredFullscreen();
       selection.closeAll();
       input.cancel();
       // The word that it ended may get lost; asking now and then beats staying frozen for good.
@@ -260,7 +275,10 @@ export default defineContentScript({
     const startFrame = async () => {
       frameRequested = true;
       const run = ++frameRun;
-      if (isTinyFrame() || documentOptedOut()) return;
+      if (isTinyFrame() || documentOptedOut()) {
+        if (ctx.isValid) translator.setActive(false);
+        return;
+      }
       const allowed = await frameAllowed(false, true);
       if (run === frameRun && ctx.isValid) translator.setActive(allowed);
     };
@@ -325,10 +343,10 @@ export default defineContentScript({
           if (!isTop) return false;
           // The page's language is only told when someone asks to see it.
           if (message.withLanguage && !languageKnown) {
-            void knowLanguage().then(() => sendResponse(translator.state));
+            void knowLanguage().then(() => sendResponse(translator.popupState()));
             return true;
           }
-          sendResponse(translator.state);
+          sendResponse(message.withLanguage ? translator.popupState() : translator.state);
           return false;
         case 'setState':
           if (isTop && message.framesOnly) return false;
@@ -350,7 +368,11 @@ export default defineContentScript({
           sendResponse(true);
           return false;
         case 'retryFailed':
-          translator.retryFailed();
+          if (message.engine === undefined) {
+            if (isTop) translator.retryFailed();
+            else if (translator.state.failed) void permitted().then(ok => { if (ok) translator.retryFailed(); });
+          } else if (isTop && message.failureSet) translator.retryFailed(message.engine, message.failureSet);
+          if (isTop) sendResponse(true);
           return false;
         case 'setFullscreen':
           if (!isTop) followFullscreen(message.on);

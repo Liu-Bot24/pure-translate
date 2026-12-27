@@ -1,26 +1,29 @@
 import { browser } from 'wxt/browser';
 import { sendChecked } from './dispatch';
+import { chooseRetry } from './retry-menu';
 import { ACTION_SELECTOR, closestAcross, documentOptedOut, editorSource, focusControl, renderedSource, visible, type InputScope } from './source-policy';
 import { selectionFor, textNodesIn } from './selection-range';
 import { pageAddress } from '@/lib/context-service';
 import { getLanguage } from '@/lib/languages';
 import { changedSymbol } from './text-projection';
-import { hasMarkup, stripMarkup } from '@/lib/markup';
+import { hasMarkup, sameMarkers, stripMarkup } from '@/lib/markup';
 import { IDLE_PAGE_STATE, type PageState, type ReadingEntry, type TranslateResponse } from '@/lib/messages';
-import { resolveEngine } from '@/lib/router';
+import { resolveEngine, retryChoices } from '@/lib/router';
 import type { EffectiveSettings } from '@/lib/rules';
 import { canonicalJson } from '@/lib/settings';
-import { changedFigures, hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
+import { changedFigures, changedQuantities, hasOwnScript, sameText, scriptVerdict } from '@/lib/text-filter';
 import { createChangeTracker, topmost } from './change-tracker';
 import { TRANSLATION_TAG, type Host, type Passage, type SourceText } from './model';
 import { readPageText } from './page-text';
 import { composedContains, createPlayerBoundary, parentAcross, renderedIn, type PlayerBoundary } from './player-boundary';
+import { readingOrder } from './reading-order';
+import { readingText } from './reading-text';
 import { createPresenter, type Output, type View } from './presenter';
 import { RENDER } from './in-place-styles';
 import { createLateRootWatch, createRevealWatch } from './reveal-watch';
 import { createSegmenter } from './segmenter';
 import { findSiteRule, mergeSiteRule, type SiteRule } from './site-rules';
-import { isFullscreen, OVERLAY_TAG } from './overlay';
+import { isFullscreen, OVERLAY_TAG, readableAround } from './overlay';
 import { appearanceCss, injectStyle, removeStyle } from './styles';
 import { createViewportGate, type ViewportGate } from './viewport-gate';
 import { createWorkQueue } from './work-queue';
@@ -34,6 +37,8 @@ interface Item {
   output: Output;
   translation?: string;
   error?: string;
+  /** Bound to this failed item for one attempt only. */
+  retryEngine?: string;
   /** Element watched for visibility while the item waits. */
   target: Element | null;
   /** Source is gone or changed; nothing may render this item any more. */
@@ -45,6 +50,8 @@ interface Item {
   forced?: boolean;
   previewed?: boolean;
   markerMismatch?: boolean;
+  /** A failed answer may be previewed with a warning on an explicit selection only. */
+  incomplete?: string;
   /** Sent without the page being read: too little needed a model so far for a reading to pay off. */
   direct?: boolean;
   /** Send just this text, without a page reading, title or neighbours. */
@@ -102,9 +109,22 @@ function isShown(target: ParagraphTarget): boolean {
 type Preview = (source: string, translation: string, valid: () => boolean) => (() => void) | undefined;
 
 function readableTranslation({ passage, translation }: Item): string {
-  const text = (translation ?? '').replace(/<x(\d+)\s*(?:\/>|>(?:\s*<\/x\1>)?)/g,
-    (_, id: string) => passage.parts.get(Number(id))?.words ?? '');
-  return stripMarkup(text);
+  return readingText(passage, translation ?? '');
+}
+
+/** A missing local command or formula cannot be put back at a guessed position.
+ * A decorative image is allowed to disappear, as before. */
+function lostLocalText(passage: Passage, value: string): boolean {
+  const needed = new Set<number>();
+  for (const [id, part] of passage.parts) if (part.atom && (part.words || part.formula)) needed.add(id);
+  if (!needed.size) return false;
+  let invalid = false;
+  stripMarkup(value, id => {
+    const part = passage.parts.get(id);
+    if (!part?.atom || ((part.words || part.formula) && !needed.delete(id))) invalid = true;
+    return '';
+  });
+  return invalid || needed.size > 0;
 }
 
 /** The topmost element at a point, looking through open shadow roots. */
@@ -235,25 +255,32 @@ export class PageTranslator {
     this.segmenter.beginPass();
     return output => {
       const item = this.itemByOutput.get(output);
-      return this.running && !!item && !item.dead && item.state === 'done' && this.safePassage(item.passage, item.forced);
+      return this.running && !!item && !item.dead && item.state === 'done' &&
+        this.safePassage(item.passage, item.forced) && this.segmenter.copiesVisible(item.passage);
     };
   });
-  private readonly segmenter = createSegmenter({
-    excluded: (el) => this.guard.isPlayer(el) || (!!this.rule?.exclude && el.matches(this.rule.exclude)),
-    contentOnly: () => this.settings.range === 'main',
-    minLength: () => this.settings.minChars,
-    readText: (node) => this.presenter.readText(node),
-    ownsTranslation: element => !!this.presenter.outputOf(element),
-    hidden: (el) => this.gate?.whenShown(el),
-    invisible: (el, waitForText) => {
-      if (this.running) this.reveals.watch(el, waitForText);
-    },
-    shadow: (root) => this.watchShadowRoot(root),
-    revealedWrapper: (host) => !!this.lateAreas?.has(host),
-    pendingComponent: (host, inline) => {
-      if (this.active) this.lateRoots.watch(host, inline);
-    },
-  });
+  private readonly segmenter = this.makeSegmenter(true);
+
+  // Validating a popup snapshot must never register a hidden element for
+  // rediscovery. A newly scheduled scan could submit unrelated text.
+  private makeSegmenter(watch: boolean) {
+    return createSegmenter({
+      excluded: (el) => this.guard.isPlayer(el) || (!!this.rule?.exclude && el.matches(this.rule.exclude)),
+      contentOnly: () => this.settings.range === 'main',
+      minLength: () => this.settings.minChars,
+      readText: (node) => this.presenter.readText(node),
+      ownsTranslation: element => !!this.presenter.outputOf(element),
+      hidden: (el) => { if (watch) this.gate?.whenShown(el); },
+      invisible: (el, waitForText) => {
+        if (watch && this.running) this.reveals.watch(el, waitForText);
+      },
+      shadow: (root) => { if (watch) this.watchShadowRoot(root); },
+      revealedWrapper: (host) => !!this.lateAreas?.has(host),
+      pendingComponent: (host, inline) => {
+        if (watch && this.active) this.lateRoots.watch(host, inline);
+      },
+    });
+  }
   private readonly tracker = createChangeTracker({
     edited: (node) => this.presenter.pageEdited(node),
     inUse: (element) => !!this.presenter.outputOf(element),
@@ -322,6 +349,7 @@ export class PageTranslator {
   /** Counts readings, so the answer for a page left behind is not taken for the current one. */
   private contextRun = 0;
   private lastError = '';
+  private failureRevision = 0;
   private language = '';
   private stateTimer: number | undefined;
   private originalTitle: string | null = null;
@@ -355,6 +383,7 @@ export class PageTranslator {
     private readonly onNavigate: () => void = () => undefined,
     private readonly guard: PlayerBoundary = createPlayerBoundary(),
     private readonly automatic: () => boolean = () => false,
+    private readonly onFrameScopeChange: () => void = () => undefined,
   ) {
     this.settings = settings;
     this.rule = this.buildRule();
@@ -406,15 +435,21 @@ export class PageTranslator {
 
   private holdForFullscreen() {
     // Our own listener for this is only in place while something is being translated.
-    document.addEventListener('fullscreenchange', this.applyHeld);
-    document.addEventListener('webkitfullscreenchange', this.applyHeld);
+    // A same-origin parent may be the only document receiving the exit
+    // event. This must also work after our runtime messaging is gone.
+    for (const doc of [document, ...readableAround()]) {
+      doc.addEventListener('fullscreenchange', this.applyHeld);
+      doc.addEventListener('webkitfullscreenchange', this.applyHeld);
+    }
   }
 
   /** On the way out of fullscreen: does what was asked for meanwhile, in an order that wastes nothing. */
   private applyHeld = () => {
     if (isFullscreen()) return;
-    document.removeEventListener('fullscreenchange', this.applyHeld);
-    document.removeEventListener('webkitfullscreenchange', this.applyHeld);
+    for (const doc of [document, ...readableAround()]) {
+      doc.removeEventListener('fullscreenchange', this.applyHeld);
+      doc.removeEventListener('webkitfullscreenchange', this.applyHeld);
+    }
     const { heldActive: active, heldSettings: settings, heldRestore: restore } = this;
     this.heldActive = this.heldSettings = null;
     this.heldRestore = false;
@@ -450,11 +485,15 @@ export class PageTranslator {
     let translated = 0;
     let separate = 0;
     let markerMismatch = false;
+    let numericFailures = 0;
     for (const item of this.allItems()) {
       if (item.state === 'pending') continue;
       total++;
       if (item.state === 'done' || item.state === 'skipped') done++;
-      else if (item.state === 'error') failed++;
+      else if (item.state === 'error') {
+        failed++;
+        if (item.markerMismatch) numericFailures++;
+      }
       if (item.state === 'done') translated++;
       if (item.markerMismatch) markerMismatch = true;
       if (item.output.separate && item.output.connected) separate++;
@@ -465,9 +504,11 @@ export class PageTranslator {
       total,
       done,
       failed,
+      failureSet: failed ? [performance.timeOrigin, this.generation, this.pageEpoch, this.failureRevision, failed].join('/') : undefined,
       translated,
       separate,
-      lastError: failed > 0 ? this.lastError : markerMismatch ? t('部分译文的数字或符号与原文不符，已保留原文。') : '',
+      numericWarning: markerMismatch && failed === numericFailures,
+      lastError: failed > numericFailures ? this.lastError : markerMismatch ? t('部分译文的数字或符号与原文不符，已保留原文。') : '',
       context: this.contextStatus,
       contextSummary: this.contextSummary,
       language: this.language,
@@ -484,35 +525,72 @@ export class PageTranslator {
     return count;
   }
 
-  /** Only read by the extension popup, on demand. Never include page HTML or send another request. */
-  readingEntries(): ReadingEntry[] {
+  /** Popup reads, unlike the normal progress notifications, need a fresh
+   * visibility and ownership check. CSS can hide a subtree without any event.
+   * Do not start a scan or queue a translation in response to a reader query. */
+  private readerItems(id?: number): Item[] {
     if (!this.running || isFullscreen()) return [];
-    const entries = [...this.allItems()].filter(({ output }) => output.separate && output.connected);
-    entries.sort((a, b) => {
-      const order = a.passage.nodes[0]!.compareDocumentPosition(b.passage.nodes[0]!);
-      return order & Node.DOCUMENT_POSITION_DISCONNECTED ? 0 :
-        order & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : order & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
-    });
+    const current = this.makeSegmenter(false);
+    const entries: Item[] = [];
+    for (const item of this.allItems()) {
+      const { output, passage } = item;
+      if (!output.separate || !output.connected || item.dead || item.maskedCopy || item.state !== 'done' ||
+          (id !== undefined && this.readingIds.get(output) !== id)) continue;
+      if (!this.safePassage(passage, item.forced, undefined, current) || !current.copiesVisible(passage)) continue;
+      // Range geometry is independent of the viewport. An offscreen
+      // paragraph can still be scrolled to, a closed panel cannot.
+      const range = document.createRange();
+      let hasBox = false;
+      if (!passage.sources.every(({ node }) => {
+        if (!passage.host.contains(node)) return false;
+        range.selectNodeContents(node);
+        const rect = range.getBoundingClientRect();
+        if (rect.height && rect.width) {
+          hasBox = true;
+          return true;
+        }
+        // Zero-advance accents, bidi marks, soft hyphens and joiners can be
+        // separate nodes. They cannot prove a hidden paragraph is visible.
+        return /^[\p{M}\u200b-\u200f\u00ad]+$/u.test(node.data);
+      }) || !hasBox) continue;
+      entries.push(item);
+    }
+    return entries;
+  }
+
+  popupState(): PageState {
+    const state = this.state;
+    if (state.separate) state.separate = this.readerItems().length;
+    return state;
+  }
+
+  /** Only the popup asks for text. No page HTML goes to the reader. */
+  readingEntries(): ReadingEntry[] {
+    const entries = this.readerItems();
+    const order = readingOrder();
+    entries.sort((a, b) => order(a.passage.nodes[0]!, b.passage.nodes[0]!));
     return entries.map(item => {
       const { passage, output } = item;
       let id = this.readingIds.get(output);
       if (id === undefined) this.readingIds.set(output, (id = this.nextReadingId++));
-      return { id, source: passage.text, translation: readableTranslation(item),
+      const formula = [...passage.parts.values()].some(part => part.formula);
+      return { id, source: formula ? readingText(passage, passage.payload) : passage.text, translation: readableTranslation(item),
         reason: output.separate!, lang: this.settings.targetLang };
     });
   }
 
   locateReading(id: number): boolean {
-    if (isFullscreen()) return false;
-    for (const { output, passage } of this.allItems()) {
-      if (this.readingIds.get(output) !== id || !output.separate || !output.connected) continue;
-      this.segmenter.beginPass();
-      const anchor = this.segmenter.anchorOf(passage);
-      if (!anchor || this.guard.isInside(anchor)) return false;
-      anchor.scrollIntoView({ block: 'center', inline: 'nearest' });
-      return true;
-    }
-    return false;
+    const item = this.readerItems(id)[0];
+    if (!item) return false;
+    const { passage } = item;
+    const anchor = this.makeSegmenter(false).anchorOf(passage);
+    if (!anchor || !anchor.getClientRects().length || this.guard.isInside(anchor)) return false;
+    anchor.scrollIntoView({ block: 'center', inline: 'nearest' });
+    return true;
+  }
+
+  enteredFullscreen() {
+    this.presenter.menuChanged();
   }
 
   setLanguage(language: string) {
@@ -569,6 +647,8 @@ export class PageTranslator {
     if (prev.displayStyle !== next.displayStyle || prev.displayMode !== next.displayMode ||
         prev.fontScale !== next.fontScale || prev.translationColor !== next.translationColor || prev.extraCss !== next.extraCss) {
       if (next.displayMode !== 'translationOnly') this.clearPreview();
+      if (prev.displayStyle !== next.displayStyle || prev.extraCss !== next.extraCss ||
+          prev.translationColor !== next.translationColor || next.fontScale < prev.fontScale) this.presenter.styleChanged();
       for (const item of this.allItems()) {
         if (item.output.shown || this.selected.has(item) || item.state === 'queued' || item.state === 'loading') this.render(item);
       }
@@ -822,19 +902,20 @@ export class PageTranslator {
 
   /** An explicit request may cross the navigation preference. Nothing
    * overrides a site exclusion, disabled translation or a protected field. */
-  private readableSource(node: Text, explicit = false, manualSelection = false): boolean {
+  private readableSource(node: Text, explicit = false, manualSelection = false, segmenter = this.segmenter): boolean {
     if (!explicit && this.automatic() && documentOptedOut()) return false;
     const parent = node.parentNode;
     if (!node.isConnected || !(parent instanceof Element || parent instanceof ShadowRoot)) return false;
     if (this.rule?.include && (!manualSelection || this.settings.include.trim()) &&
         !closestAcross(node, this.rule.include)) return false;
-    return this.segmenter.canScan(parent, explicit, node) && !this.guard.isInside(node) &&
-      renderedSource(node, this.rule, owner => this.segmenter.canScan(owner, explicit));
+    return segmenter.canScan(parent, explicit, node) && !this.guard.isInside(node) &&
+      renderedSource(node, this.rule, owner => segmenter.canScan(owner, explicit));
   }
 
-  private safePassage(passage: Passage, explicit = false, pointed = explicit && this.pointed.has(passage)): boolean {
+  private safePassage(passage: Passage, explicit = false, pointed = explicit && this.pointed.has(passage),
+    segmenter = this.segmenter): boolean {
     return passage.sources.every(({ node, parent, value }) => node.parentNode === parent &&
-      this.presenter.readText(node) === value && this.readableSource(node, explicit, pointed));
+      this.presenter.readText(node) === value && this.readableSource(node, explicit, pointed, segmenter));
   }
 
   /** Validate the iframe element and the part of this page that owns it.
@@ -848,9 +929,9 @@ export class PageTranslator {
     // outside the region chosen in its parent.
     if (this.rule?.include && (!explicit || this.settings.include.trim()) && !closestAcross(element, this.rule.include)) return false;
     const owner = element.parentNode;
-    this.segmenter.beginPass();
-    return (owner instanceof Element || owner instanceof ShadowRoot) && this.segmenter.canScan(owner, explicit) &&
-      renderedSource(element, this.rule, host => this.segmenter.canScan(host, explicit));
+    const current = this.makeSegmenter(false);
+    return (owner instanceof Element || owner instanceof ShadowRoot) && current.canScan(owner, explicit) &&
+      renderedSource(element, this.rule, host => current.canScan(host, explicit));
   }
 
   /** A focused input is independent of the built-in article finder. The
@@ -1036,8 +1117,9 @@ export class PageTranslator {
   }
 
   /** Tries again everything that failed, for instance after fixing a provider. */
-  retryFailed() {
-    for (const item of this.allItems()) if (item.state === 'error') this.retry(item);
+  retryFailed(engine?: string, failureSet?: string) {
+    if (engine !== undefined && (!failureSet || this.state.failureSet !== failureSet)) return;
+    for (const item of this.allItems()) if (item.state === 'error') this.retry(item, engine);
   }
 
   /** What this run's requests are known by in the background, so they can be called off together. */
@@ -1207,6 +1289,9 @@ export class PageTranslator {
           else if (pointOnly) continue;
         }
         gone.delete(known);
+        if (this.readingIds.has(known.output) && (previous.sources.length !== passage.sources.length ||
+            previous.sources.some((source, i) => source.node !== passage.sources[i]!.node) ||
+            previous.text !== passage.text)) this.readingIds.delete(known.output);
         known.passage = passage;
         this.watchCopies(known);
         known.output.rebind(known.passage);
@@ -1320,6 +1405,17 @@ export class PageTranslator {
     if (!this.running || isFullscreen()) return;
     if (this.followNavigation()) return;
     const { arrived, touched, displaced, detached, editable, ariaChanged, scopeChanged, redistributed } = this.tracker.take();
+    // Existing child documents can finish before their container changes
+    // scope. Notify on actual frame boundaries, never on an ordinary edit.
+    if (window.length && (scopeChanged.size || ariaChanged.size || editable.size || redistributed.size)) {
+      // The outer host owns light-DOM frames projected into a slot.
+      for (const parent of [...scopeChanged, ...ariaChanged, ...editable, ...redistributed]) {
+        if (parent.matches('iframe,frame') || parent.querySelector('iframe,frame')) {
+          this.onFrameScopeChange();
+          break;
+        }
+      }
+    }
     // Forget translations whose source left the page.
     if (detached) {
       this.dropWhere((host) => !host.isConnected);
@@ -1788,7 +1884,7 @@ export class PageTranslator {
     if (!item.forced && this.settings.skipLangs.length) {
       for (const source of item.passage.sources) this.checkedLanguage.set(source.node, source);
     }
-    const cached = this.cache.get(item.passage.payload);
+    const cached = item.retryEngine || item.incomplete !== undefined ? undefined : this.cache.get(item.passage.payload);
     if (cached !== undefined) {
       this.finish(item, cached);
       if (this.provisional.has(item.passage.payload)) {
@@ -1904,7 +2000,8 @@ export class PageTranslator {
         if (texts.size > 0 && !texts.has(text) && chars + text.length > limits.chars) break;
         // What goes without the page read and what may still find out whether it needs it travel apart.
         if (batch.length > 0 && !item.dead && item.state === 'queued' &&
-            (!!item.direct !== !!batch[0]!.direct || !!item.isolated !== !!batch[0]!.isolated)) break;
+            (item.retryEngine || batch[0]!.retryEngine || item.incomplete !== undefined || batch[0]!.incomplete !== undefined ||
+             !!item.direct !== !!batch[0]!.direct || !!item.isolated !== !!batch[0]!.isolated)) break;
         this.queue.shift();
         if (item.dead || item.state !== 'queued') continue;
         // A queued or cached excerpt is not permission to send a stale paragraph.
@@ -1970,13 +2067,15 @@ export class PageTranslator {
     // A model could read this page but has not. That costs a call, so first it is found out
     // whether these paragraphs need a model at all: what the cache holds is taken as it is,
     // and only for what is left is the page read, once, before it is sent.
-    const probing = this.contextStatus === 'unread' && !batch[0]!.direct;
+    const engine = batch[0]!.retryEngine;
+    const retryIncomplete = batch[0]!.incomplete !== undefined && !engine;
+    const probing = !engine && !retryIncomplete && this.contextStatus === 'unread' && !batch[0]!.direct;
     this.inFlight++;
     for (const item of batch) {
       item.state = 'loading';
       this.render(item);
     }
-    const extras = this.settings.smartContext.enabled && !batch[0]!.isolated && !documentOptedOut();
+    const extras = !engine && !retryIncomplete && this.settings.smartContext.enabled && !batch[0]!.isolated && !documentOptedOut();
     const neighbours = extras ? this.settings.smartContext.neighbours : 0;
     const before = neighbours > 0 ? this.preceding(batch[0]!, neighbours) : [];
     const contextKey = extras ? this.contextKey : undefined;
@@ -1993,7 +2092,7 @@ export class PageTranslator {
     let response: TranslateResponse;
     try {
       response = await sendChecked({
-        type: 'translate', texts, scene: 'page', contextKey, before,
+        type: 'translate', texts, scene: 'page', contextKey, before, retryEngine: engine,
         cachedOnly: probing || undefined,
         partial: probing ? undefined : true,
         job: this.job,
@@ -2005,6 +2104,7 @@ export class PageTranslator {
       response = { ok: false, error: (error as Error).message };
     }
     if (generation !== this.generation) return;
+    for (const item of batch) item.retryEngine = undefined;
     this.inFlight--;
     if (response && !response.ok && response.frameBlocked) return this.restore();
     if (epoch !== this.pageEpoch && !isFullscreen()) {
@@ -2016,7 +2116,7 @@ export class PageTranslator {
       this.segmenter.beginPass();
       for (const host of new Set(batch.filter((item) => !item.dead).map((item) => item.passage.host))) this.scan({ host, deep: false });
     }
-    if (revoked && !batch[0]!.isolated) {
+    if (revoked && !engine && !retryIncomplete && !batch[0]!.isolated) {
       // A source or a neighbour was withdrawn while the provider was busy.
       // Flush revalidates each survivor separately and drops what no longer qualifies.
       for (const item of batch) {
@@ -2038,7 +2138,7 @@ export class PageTranslator {
       const failed = new Map(texts.flatMap((text, i) => (errors?.[i] ? [[text, errors[i]!] as const] : [])));
       const byText = new Map(texts.map((text, i) => [text, translations[i] ?? '']));
       // An answer asked for on the page left behind is shown there but not remembered here.
-      if (epoch === this.pageEpoch) texts.forEach((text, i) => {
+      if (!engine && epoch === this.pageEpoch) texts.forEach((text, i) => {
         if (answered.has(text) && !response.temporary?.[i]) this.remember(text, byText.get(text)!);
       });
       const unanswered: Item[] = [];
@@ -2048,6 +2148,7 @@ export class PageTranslator {
           // Its part of the request failed; the rest of the batch keeps what came back.
           if (item.dead || item.state !== 'loading') continue;
           this.lastError = error;
+          this.failureRevision++;
           item.state = 'error';
           item.error = error;
           this.render(item);
@@ -2081,6 +2182,7 @@ export class PageTranslator {
       this.lastError = response?.error ?? t('未知错误');
       for (const item of batch) {
         if (item.dead || item.state !== 'loading') continue;
+        this.failureRevision++;
         item.state = 'error';
         item.error = this.lastError;
         this.render(item);
@@ -2092,13 +2194,38 @@ export class PageTranslator {
 
   private finish(item: Item, translation: string) {
     if (item.dead || (item.state !== 'loading' && item.state !== 'queued')) return;
-    const source = stripMarkup(item.passage.payload);
-    const result = stripMarkup(translation);
-    // Only previously ambiguous unmarked pairs are new to this renderer.
-    // Do not suppress a normal localized sentence, marked-up link or date.
-    item.markerMismatch = item.passage.sources?.length === 2 && !hasMarkup(item.passage.payload) &&
-      !source.includes('\n') && !!result.trim() && (changedFigures(source, result) || changedSymbol(item.passage.sources, result));
-    if (!result.trim() || item.markerMismatch || (!item.forced && sameText(result, source))) {
+    const { passage } = item;
+    const marked = passage.parts.size > 0;
+    const source = marked ? stripMarkup(passage.payload) : passage.payload;
+    const result = marked ? stripMarkup(translation) : translation;
+    if (item.translation !== undefined && item.translation !== translation) this.readingIds.delete(item.output);
+    item.incomplete = undefined;
+    item.markerMismatch = false;
+    if (marked && lostLocalText(passage, translation)) {
+      this.cache.delete(passage.payload);
+      item.incomplete = result.trim();
+      this.failureRevision++;
+      item.state = 'error';
+      item.translation = undefined;
+      item.error = this.lastError = t('{name} 返回的译文格式不对', { name: t('翻译服务') });
+      this.render(item);
+      return;
+    }
+    // Keep the stricter ownership check for split values. Prose can spell out
+    // currencies or reorder dates, but a different marked quantity is not safe
+    // to show as a successful translation, including in the separate reader.
+    const pair = passage.sources.length === 2 && !marked && !source.includes('\n');
+    item.markerMismatch = !!result.trim() &&
+      ((pair && (changedFigures(source, result) || changedSymbol(passage.sources, result))) ||
+        (marked && /\p{Nd}/u.test(source) && changedQuantities(source, result, sameMarkers(passage.payload, translation))));
+    if (item.markerMismatch) this.cache.delete(passage.payload);
+    if (marked && item.markerMismatch) {
+      // Reject only this answer. Preserve the page's exact text and actions;
+      // the existing popup can retry it, including with a one-off model.
+      item.translation = undefined;
+      item.state = 'error';
+      this.failureRevision++;
+    } else if (!result.trim() || item.markerMismatch || (!item.forced && sameText(result, source))) {
       item.state = 'skipped';
       item.translation = undefined;
     } else {
@@ -2108,8 +2235,15 @@ export class PageTranslator {
     this.render(item);
   }
 
-  private retry(item: Item) {
-    if (item.dead) return;
+  private retry(item: Item, engine?: string) {
+    if (item.dead || item.state !== 'error') return;
+    if (engine !== undefined && (isFullscreen() || !retryChoices(this.settings).some(choice => choice.ref === engine))) return;
+    item.retryEngine = engine;
+    if (item.markerMismatch) {
+      item.markerMismatch = false;
+      item.isolated = item.direct = true;
+      this.cache.delete(item.passage.payload);
+    }
     item.state = 'pending';
     item.error = undefined;
     void this.enqueue(item);
@@ -2191,7 +2325,8 @@ export class PageTranslator {
           (translationOnly && view?.kind === 'translation' && nodes.some(holdsEditor));
         // Held back, not given up: drawn when the page takes the editor or the player away again.
         if (inside || editing) view = null;
-        if (view?.kind === 'translation' && translationOnly && this.intersectsSelection(item.passage)) {
+        const previewError = view?.kind === 'error' && item.incomplete !== undefined && this.preview?.items.includes(item);
+        if ((view?.kind === 'translation' || previewError) && translationOnly && this.intersectsSelection(item.passage)) {
           // Assigning Text.data collapses a selection, even when the node itself survives.
           this.selected.add(item);
           document.addEventListener('selectionchange', this.retrySelected);
@@ -2205,10 +2340,13 @@ export class PageTranslator {
     // A manual selection should give an immediate answer even while its Text
     // cannot safely be changed. The card reuses this request, including its engine.
     const preview = this.preview;
-    if (preview && !preview.close && preview.items.every(item => item.state === 'done')) {
+    if (preview && !preview.close && preview.items.every(item =>
+      item.state === 'done' || (item.state === 'error' && item.incomplete !== undefined))) {
       if (preview.items.every(item => this.selected.has(item))) {
         const text = preview.items.map(i => stripMarkup(i.passage.payload)).join('\n');
-        preview.close = preview.show(text, preview.items.map(readableTranslation).join('\n'), () => {
+        const answer = preview.items.map(item => item.incomplete === undefined ? readableTranslation(item) :
+          t('译文可能缺少原文中的代码或符号，请对照原文。') + '\n' + item.incomplete).join('\n');
+        preview.close = preview.show(text, answer, () => {
           this.segmenter.beginPass();
           return this.preview === preview && preview.items.every(i => !i.dead && this.safePassage(i.passage, true)) &&
             preview.items.map(i => stripMarkup(i.passage.payload)).join('\n') === text;
@@ -2247,7 +2385,7 @@ export class PageTranslator {
   }
 
   private viewOf(item: Item): View | null {
-    if (item.maskedCopy) return null;
+    if (item.maskedCopy || item.markerMismatch) return null;
     switch (item.state) {
       case 'queued':
       case 'loading':
@@ -2255,7 +2393,13 @@ export class PageTranslator {
       case 'done':
         return { kind: 'translation', value: item.translation ?? '' };
       case 'error':
-        return { kind: 'error', label: t('翻译失败，点击重试'), detail: item.error ?? '' };
+        return {
+          kind: 'error', label: t('翻译失败，点击重试'), detail: item.error ?? '',
+          choose: retryChoices(this.settings).length ? anchor => {
+            if (item.dead || item.state !== 'error' || !item.output.element?.contains(anchor)) return;
+            chooseRetry(anchor, this.settings, 1, engine => this.retry(item, engine));
+          } : undefined,
+        };
       default:
         return null;
     }

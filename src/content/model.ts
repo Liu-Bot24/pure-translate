@@ -20,6 +20,8 @@ export interface Part {
   atom: boolean;
   /** A picture that is only worth repeating once the source is hidden. */
   media: boolean;
+  /** The formula's hidden accessibility tree is never a source of text. */
+  formula?: boolean;
   /** Verbatim code or emoji for the separate reader. */
   words?: string;
   /** Only these descendants were visible when the placeholder was read. */

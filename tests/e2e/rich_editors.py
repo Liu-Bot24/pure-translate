@@ -49,11 +49,15 @@ def scenario(env, fixture, script, kind, mode, index):
             assert page.locator('iframe').first.is_visible()==(mode!='hidden')
         assert page.evaluate("([t,i])=>place(t,i)",[word+suffix,len(word) if mode=='end' else 2])
         page.wait_for_timeout(165)
-        if mode in ('prior','prior-selected'):
+        if mode in ('prior','prior-selected','trailing','during'):
             page.keyboard.press('q')
             word=word[:2]+'q'+word[2:]
             lines[1]=word
             assert wait_for(page,lambda:page.evaluate('report()')==lines)
+            if mode=='trailing':
+                # Let the keystroke start its own selection window. Measuring
+                # the paragraph then queues a trailing selection update.
+                page.wait_for_timeout(32)
         mark=len(e.requests_log)
         e.mock_replies[word]=answer
         if mode in ('selected','prior-selected'):
@@ -71,7 +75,17 @@ def scenario(env, fixture, script, kind, mode, index):
             if wait_for(page,lambda:bool(find_button()),2100):
                 find_button().click()
         else:
+            if mode=='during':e.delays['translate']=.5
             page.keyboard.press('Alt+Backquote')
+        if mode=='during':
+            assert wait_for(page,lambda:bool(sent(mark)),1800)
+            page.keyboard.press('w')
+            lines[1]=word[:3]+'w'+word[3:]
+            page.wait_for_timeout(845)
+            e.check(label+' keeps the caret and cancels a late replacement after new input',
+                    sent(mark)==[word] and page.evaluate('[report(),plain()]')==[lines,lines] and
+                    not page.evaluate('!!window.sent') and not errors)
+            return
         if mode=='hidden':
             page.wait_for_timeout(900)
             e.check(label+' protected frame never sends or rewrites a draft',
@@ -88,8 +102,14 @@ def scenario(env, fixture, script, kind, mode, index):
             page.keyboard.press('Control+z')
         page.wait_for_timeout(340)
         e.check(label+' typing or undo preserves the exact draft',page.evaluate('[report(),plain()]')==[lines,lines])
+        if mode=='trailing':
+            page.keyboard.press('Control+z')
+            lines[1]=word[:2]+word[3:]
+            e.check(label+' second undo removes just the keystroke',
+                    wait_for(page,lambda:page.evaluate('[report(),plain()]')==[lines,lines]))
         e.check(label+' no submit or editor exceptions',not page.evaluate('!!window.sent') and not errors)
     finally:
+        if mode=='during':e.delays['translate']=0
         page.close()
 
 
@@ -107,6 +127,8 @@ if __name__=='__main__':
             modes=['middle','end','prior','selected','typing','prior-selected']
             if kind=='TinyFrame':
                 modes.append('hidden')
+            if kind=='Slate':
+                modes.extend(['trailing','during'])
             for j,mode in enumerate(modes):
                 env.patch(inputLang='' if mode=='prior-selected' else 'en')
                 scenario(env,fixture,script,kind,mode,i*10+j)

@@ -8,6 +8,51 @@ import {
   stripMarkup,
 } from '../src/lib/markup';
 
+import { changedFigures, changedQuantities } from '../src/lib/text-filter';
+
+describe('safe reading of marked text', () => {
+  it('does not parse placeholders a second time inside local code', () => {
+    expect(stripMarkup('Use <g1>literal</g1> <x2/> here', id => id === 2 ? '<g1>value</g1>' : ''))
+      .toBe('Use literal <g1>value</g1> here');
+  });
+  it('accepts width variants but never equates a different value or symbol', () => {
+    expect(changedFigures('50%', '５０％')).toBe(false);
+    expect(changedFigures('$12.50', '＄１２．５０')).toBe(false);
+    expect(changedFigures('$12.50', '￥12.50')).toBe(true);
+    expect(changedFigures('50%', '500％')).toBe(true);
+    expect(changedFigures('20%', '20')).toBe(true);
+  });
+  it('distinguishes localized prose and dates from changed quantities', () => {
+    expect(changedQuantities('The price is $25.', '售价 25 美元。')).toBe(false);
+    expect(changedQuantities('version 1.2 in 2025', '2025 年 1.2 版')).toBe(false);
+    expect(changedQuantities('26 tickets', '还剩 50 张票')).toBe(true);
+    expect(changedQuantities('12 sold, 12 reserved', '预订12张')).toBe(true);
+    expect(changedQuantities('12.50', '1250')).toBe(true);
+  });
+  it.each([
+    ['From 2020-2025', '2020年至2025年'],
+    ['March 1, 2025', '2025年3月1日'],
+    ['2025-03-01', '2025年3月1日'],
+    ['1,000', '1.000'],
+    ['1,200.55', '1 200,55'],
+    ['$10 million', '1000万美元'],
+    ['3:00 PM', '15:00'], ['3 pm', '15:00'], ['12:50', '12点50分'],
+    ['28 December 2026', '2026年12月28日'], ['December 28th, 2026', '2026年12月28日'],
+    ['12.50 dollars', '12.5 美元'], ['0.500', '0.5'], ['123.00', '123'],
+    ['25 percent', '25％'], ['22%', '百分之22'],
+    ['12:00 a.m.', '00:00'],
+    ['12:00 PM', '12:00'],
+  ])('accepts localized figures %s -> %s', (source, target) => {
+    expect(changedQuantities(source, target)).toBe(false);
+  });
+  it.each([
+    ['-25', '25'], ['1,000', '100'], ['26 tickets', '50张票'], ['1 million', '10万'],
+    ['$30', '€30'], ['3:00 PM', '14:00'], ['10%', '10‰'], ['20%', '20'], ['0.500', '500'], ['1.23', '1.24'], ['2025-03-01', '2025年3月2日'],
+  ])('keeps the guard for %s -> %s', (source, target) => {
+    expect(changedQuantities(source, target)).toBe(true);
+  });
+});
+
 const known = (...ids: number[]) => (id: number) => ids.includes(id);
 
 describe('matching translated words to existing Text nodes', () => {

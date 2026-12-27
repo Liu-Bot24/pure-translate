@@ -40,7 +40,7 @@ const WATCHED: MutationObserverInit = {
   childList: true,
   characterData: true,
   // Only these attributes, so that other attribute churn on the page costs nothing.
-  attributeFilter: ['contenteditable', 'slot', 'aria-hidden', 'aria-level', 'href', 'role', 'inert', 'translate',
+  attributeFilter: ['contenteditable', 'slot', 'aria-autocomplete', 'aria-readonly', 'aria-hidden', 'aria-level', 'href', 'role', 'inert', 'translate',
     'class', 'id', 'open', 'hidden', 'aria-modal', 'popover', ...COMMAND_ATTRIBUTES],
   attributeOldValue: true,
   subtree: true,
@@ -137,7 +137,7 @@ export function createChangeTracker(options: {
           if (!element.matches(LABEL_ACTION) || element.hasAttribute(name) === (record.oldValue !== null)) continue;
           arrived.add(element);
           touched.add(element);
-        } else if (name === 'aria-modal' || name === 'popover' ||
+        } else if (name === 'aria-modal' || name === 'popover' || name === 'aria-autocomplete' || name === 'aria-readonly' ||
             name === 'class' || name === 'id' || name === 'role' || name === 'aria-level' || name === 'translate' || name === 'inert' ||
             name === 'open' || name === 'hidden' || (name && signals.attributes.has(name))) {
           if (name !== 'class' && record.oldValue === element.getAttribute(name)) continue;
@@ -155,7 +155,7 @@ export function createChangeTracker(options: {
           // decorations and SVG icons don't need a visibility scan.
           if ((record.oldValue?.toLowerCase() === 'true') === (element.getAttribute('aria-hidden')?.toLowerCase() === 'true')) continue;
           if (element.closest('svg')) continue;
-          if (!element.shadowRoot && (!element.firstChild ||
+          if (!element.shadowRoot && !element.matches('iframe,frame,slot') && (!element.firstChild ||
               (element.firstChild === element.lastChild && element.firstElementChild?.localName === 'svg'))) continue;
           ariaChanged.add(element);
           ariaMenus.add(element);

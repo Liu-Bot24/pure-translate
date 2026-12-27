@@ -1,3 +1,4 @@
+import { CONTROL_SELECTOR } from './source-policy';
 import { isShortLabel, type Passage } from './model';
 
 export type HeadingRow = 'flex' | 'grid' | 'letters';
@@ -10,7 +11,9 @@ const ICON_COLUMNS = /^(?:auto|[\d.]+px) (?:1fr|minmax\(0px, 1fr\))$/;
  * original row has no layout decisions to make about other items. Read before painting. */
 export function headingRow({ host, text, nodes, sameLine, glyphRow }: Passage, output: Element | null): HeadingRow | null {
   if (!sameLine || !(host instanceof HTMLElement)) return null;
-  if (!/^h[1-6]$/.test(host.localName) &&
+  const nested = glyphRow && host.localName === 'span' && !host.closest(CONTROL_SELECTOR) &&
+    host.parentElement?.matches('h1,h2,h3,h4,h5,h6,[role="heading" i]') && host.parentElement.childElementCount === 1;
+  if (!nested && !/^h[1-6]$/.test(host.localName) &&
       !(glyphRow && host.matches('[role="heading" i]') && host.localName !== 'a')) return null;
   const source = nodes[0];
   if (!source || source.parentNode !== host || (!glyphRow && (nodes.length !== 1 || source.nodeType !== Node.TEXT_NODE))) return null;

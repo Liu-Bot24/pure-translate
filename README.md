@@ -2,7 +2,7 @@
 
 # 纯净翻译
 
-![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.7) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.7) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.7) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.7)
+![Stars](https://img.shields.io/github/stars/Liu-Bot24/pure-translate?style=flat&label=Stars&cache=1.1.8) ![Forks](https://img.shields.io/github/forks/Liu-Bot24/pure-translate?style=flat&label=Forks&cache=1.1.8) ![Views 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/views14d.svg?v=4) ![Clones 14d](https://github-stats.liu-qi.cn/api/badge/Liu-Bot24/pure-translate/clones14d.svg?v=4) ![Downloads](https://img.shields.io/github/downloads/Liu-Bot24/pure-translate/total?style=flat&label=Downloads&cache=1.1.8) ![Release](https://img.shields.io/github/v/release/Liu-Bot24/pure-translate?style=flat&label=Release&cache=1.1.8)
 
 ![纯净翻译](assets/promotional/pure-translate-1200x510-zh.png)
 
@@ -36,6 +36,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 ### 随处翻译
 
 - **整页翻译**：按 `Alt+A` 或在右键菜单里一键翻译，再按一次恢复原文。
+- **失败重试**。点「重试」继续使用当前翻译服务。在失败段落旁点「换模型」，只用选中的模型补译这一段。扩展弹窗里的「换模型」会分别重试进度条中显示的失败段落。换模型重试不附带页面标题、摘要或前文，也不会改变默认模型。
 - **双语对照**：原文译文对照，或只看译文，按 `Alt+W` 随时切换。
 - **选中翻译**：选中文字按 `Alt+S`，翻译所在段落。仅显示译文时先在浮窗查看，取消选区后再原位显示。
 - **输入框翻译**。在扩展弹窗的「输入框翻译」里选好目标语言，写完后按 `` Alt+` ``（Mac 用 `` Option+` ``），也可以自定义快捷键。在富文本编辑器中，把光标放在想翻译的段落里。若译文返回前你已改写这段文字或切换输入框，旧译文不会覆盖新内容。
@@ -46,7 +47,7 @@ Chrome 和 Edge 上简洁版的“沉浸式翻译”。不臃肿，只把心思�
 ### 阅读不打扰
 
 - **菜单翻译**在原按钮位置显示。双语时会把两种文字排在一起，空间太窄时可悬停或用键盘聚焦查看。要翻译正文以外的菜单，在「常用设置」里将「翻译范围」设为「整个页面」。
-- **保留排版**：仅显示译文时，链接、加粗、斜体、行内代码和小图标留在原位。若文字会被裁切或链接无法准确对应，页面保留原文，点扩展图标里的「单独查看」即可阅读译文、定位原段。
+- **保留排版**。仅显示译文时，链接、加粗、斜体、行内代码和小图标尽量留在原位。如果模型漏掉普通正文的加粗或斜体标记，译文会紧跟在原段下方。遇到空间不足或链接无法安全对应的情况，仍可在扩展弹窗中点「单独查看」阅读和定位。
 - **边读边译**。长页面会先翻译视口附近的文字。展开折叠内容、滚动浏览信息流或关闭弹窗时，扩展会重新检查刚显示的正文和标题。
 - **避开视频**：自动识别播放器，全屏时不出现任何浮层。
 - **译文样式**：11 种样式，颜色、大小和 CSS 都能调整。

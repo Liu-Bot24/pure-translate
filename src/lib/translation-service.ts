@@ -3,16 +3,29 @@ import { t } from './i18n';
 import { loadImage } from './image';
 import { getLanguage, type Language } from './languages';
 import { PersistentCache, type CacheStats } from './persistent-cache';
-import { stripMarkup } from './markup';
+import { hasMarkup, sameMarkers, stripMarkup } from './markup';
+import { changedQuantities } from './text-filter';
 import { digest, promptInstructions, termsIn, type PromptInput, type Term } from './prompts';
 import { chat, listModels, translateBatch, translateImage } from './providers/registry';
 import { CancelledError, IncompleteStreamError, ProviderError, ReplyFormatError, type CallUsage, type Gate, type ProviderCall } from './providers/types';
 import { RateLimiter } from './rate-limit';
 import { engineForScene, type EffectiveSettings } from './rules';
-import { HealthTracker, isKeyFailure, keyId, resolveEngine, targetId, type EngineTarget } from './router';
+import { HealthTracker, isKeyFailure, keyId, resolveEngine, retryChoices, targetId, type EngineTarget } from './router';
 import { canReadContext, readsImages, type ProviderConfig, type Scene } from './settings';
 import { UsageLog, type UsageDelta, type UsageStage } from './usage-log';
 import { providerName } from './settings';
+
+/** Markup placeholders stand for local content. A response missing one may
+ * still be useful to its original caller (e.g. a decorative icon), but must
+ * not be reused for a different passage with the same placeholder layout. */
+function reusablePageAnswer(text: string, answer: string): boolean {
+  if (!hasMarkup(text)) return true;
+  const atoms: number[] = [], returned: number[] = [];
+  const from = stripMarkup(text, id => { atoms.push(id); return ''; });
+  const to = stripMarkup(answer, id => { returned.push(id); return ''; });
+  return atoms.sort().join() === returned.sort().join() &&
+    (!/\p{Nd}/u.test(from) || !changedQuantities(from, to, sameMarkers(text, answer)));
+}
 
 const CACHE_LIMIT = 8000;
 const IMAGE_CACHE_LIMIT = 50;
@@ -26,6 +39,7 @@ export interface TranslateOptions {
   partial?: boolean;
   targetLang?: string;
   engine?: string;
+  retryEngine?: string;
   /** Reading notes prepared for this page. */
   contextKey?: string;
   title?: string;
@@ -301,7 +315,7 @@ export class TranslationService {
     const elsewhere: [string, Promise<string>][] = [];
     for (const text of missing) {
       // Answered by another request while the store was being read.
-      const answered = resolved.cache.get(keyOf(text));
+      const answered = resolved.cached(text);
       const running = resolved.inflight.get(keyOf(text));
       if (answered !== undefined) found.set(text, answered);
       else if (running) elsewhere.push([text, running]);
@@ -356,8 +370,9 @@ export class TranslationService {
         const keepAnswer = (text: string, value: string) => {
           found.set(text, value);
           const key = keyOf(text);
-          this.remember(cache, key, value);
           answers.get(text)!.resolve(value);
+          if (!resolved.reusable(text, value)) return;
+          this.remember(cache, key, value);
           if (value.trim()) fresh.push([key, value]);
         };
         const candidates = resolved.temporary && new Map<string, string>();
@@ -394,11 +409,19 @@ export class TranslationService {
   /** Works out how each text is known to the cache and which of them it already holds. */
   private async resolve(texts: string[], settings: EffectiveSettings, options: TranslateOptions) {
     // Requests begun before a clear can finish for their callers, using their retired maps.
-    const { cache, inflight } = this;
+    // A manual fallback is distinct from a normal explicit engine override.
+    // It never shares context, in-flight work or cached translations.
+    const oneOff = options.retryEngine !== undefined;
+    if (oneOff && (options.scene !== 'page' || texts.length !== 1 ||
+        !retryChoices(settings).some(choice => choice.ref === options.retryEngine))) {
+      throw new CancelledError();
+    }
+    const cache = oneOff ? new Map<string, string>() : this.cache;
+    const inflight = oneOff ? new Map<string, Promise<string>>() : this.inflight;
     const target = getLanguage(options.targetLang ?? settings.targetLang);
-    const ref = options.engine || engineForScene(settings, options.scene);
+    const ref = options.retryEngine || options.engine || engineForScene(settings, options.scene);
     const engine = resolveEngine(settings, ref);
-    const base = await this.promptBase(options, settings, engine.usesPrompt);
+    const base = await this.promptBase(oneOff ? { scene: 'page' } : options, settings, engine.usesPrompt);
 
     const pageTerms = base.pageTerms ?? [];
     // A result is known by what decides its wording: the instructions and the terms that occur
@@ -422,24 +445,31 @@ export class TranslationService {
       return `${scope}\u0000${target.code}\u0000${text}`;
     };
 
+    // Validate old entries too. A normal successful retry can replace a
+    // rejected entry without ever clearing another service's cache.
+    const reusable = (text: string, value: string) => options.scene !== 'page' || reusablePageAnswer(text, value);
+    const cached = (text: string) => {
+      const value = cache.get(keyOf(text));
+      return value !== undefined && reusable(text, value) ? value : undefined;
+    };
     const found = new Map<string, string>();
     for (const text of texts) {
-      const cached = cache.get(keyOf(text));
-      if (cached !== undefined) found.set(text, cached);
+      const value = cached(text);
+      if (value !== undefined) found.set(text, value);
     }
     const unseen = [...new Set(texts.filter((text) => !found.has(text)))];
-    const stored = await this.store.getMany(unseen.map(keyOf));
+    const stored = oneOff ? [] : await this.store.getMany(unseen.map(keyOf));
     unseen.forEach((text, i) => {
       const value = stored[i];
-      if (value === undefined) return;
+      if (value === undefined || !reusable(text, value)) return;
       found.set(text, value);
       this.remember(cache, keyOf(text), value);
     });
     const missing = unseen.filter((text) => !found.has(text));
     // A site may ask for nothing of it to be written to disk; the cache is still read.
-    const keep = !settings.noCache;
+    const keep = !oneOff && !settings.noCache;
     const temporary = engine.usesPrompt && options.scene === 'page' && options.partial ? new Set<string>() : undefined;
-    return { target, ref, engine, base, termsOf, keyOf, found, missing, keep, cache, inflight, temporary };
+    return { target, ref, engine, base, termsOf, keyOf, found, missing, keep, cache, cached, reusable, inflight, temporary };
   }
 
   /** Texts answered without a request of their own: for the page's count and the usage log. */

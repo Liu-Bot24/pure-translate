@@ -124,6 +124,22 @@ export function engineChoices(settings: Settings): { ref: string; label: string 
   return choices;
 }
 
+/** A one-off choice names one destination. A pool can silently route the
+ * paragraph to another provider. Omit the active model, including aliases. */
+export function retryChoices(settings: Settings) {
+  if (!settings.providers?.length) return [];
+  const current = settings.pageEngine.startsWith('pool:') ? null : resolveTarget(settings, settings.pageEngine);
+  // Put sibling models first, followed by other configured models and the
+  // built-in translators. Keep the user's order within each group.
+  const rank = (ref: string) => current && ref.startsWith(`model:${current.provider.id}/`) ? 0 :
+    ref.startsWith('model:') ? 1 : 2;
+  return engineChoices(settings).filter(({ ref }) => {
+    if (ref.startsWith('pool:')) return false;
+    const target = resolveTarget(settings, ref);
+    return !!target && (!current || targetId(target) !== targetId(current));
+  }).sort((a, b) => rank(a.ref) - rank(b.ref));
+}
+
 /** The models that can be sent an image: each one by itself, as a pool may hold others. */
 export function imageEngineChoices(settings: Settings): { ref: string; label: string }[] {
   return engineChoices(settings).filter(({ ref }) => {

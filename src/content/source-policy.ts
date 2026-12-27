@@ -13,10 +13,31 @@ export const ACTION_SELECTOR = 'a[href],button,summary,input,select,textarea,lab
   '[role="menuitem" i],[role="switch" i],[role="radio" i],[role="checkbox" i],[role="treeitem" i]';
 export const CONTROL_SELECTOR = ACTION_SELECTOR + ',[tabindex]';
 
+/** Custom editors can store the user's draft in ordinary text nodes.
+ * A select-only combobox, unlike an autocomplete field, can have ordinary menu labels. */
+export function textWidget(element: Element): boolean {
+  const role = element.getAttribute('role');
+  if (!role) return false;
+  if (/(?:^|\s)(?:textbox|searchbox|spinbutton)(?:\s|$)/i.test(role)) return true;
+  if (!/(?:^|\s)combobox(?:\s|$)/i.test(role)) return false;
+  if (element.matches('[aria-autocomplete]:not([aria-autocomplete="none" i])')) return true;
+  if (element.matches('button,select,[aria-readonly="true" i]')) return false;
+  // A clear button or a suggestion list beside a typed query does not
+  // make it a select-only widget. Only exempt a wrapper of choices alone.
+  let choices = false;
+  for (const node of element.childNodes) {
+    if (node instanceof Text && node.data.trim()) return true;
+    if (!(node instanceof Element)) continue;
+    if (!node.matches('button,select,[role="listbox" i]')) return true;
+    choices = true;
+  }
+  return !choices;
+}
+
 /** Controls on which even a translated child can change event delegation. */
 export const LABEL_ACTION = 'button,a[href],summary,[role="button" i],[role="link" i],[role="option" i],[role="tab" i],' +
   '[role="switch" i],[role="menuitem" i],[role="menuitemradio" i],[role="menuitemcheckbox" i],[role="treeitem" i]';
-export const COMMAND_ATTRIBUTES = ['aria-controls', 'aria-haspopup', 'popovertarget', 'data-action', 'onclick', 'form'];
+export const COMMAND_ATTRIBUTES = ['aria-controls', 'aria-haspopup', 'popovertarget', 'data-action', 'onclick', 'form', 'download'];
 
 // Focus is often used for keyboard commands as well as article navigation.
 // A paragraph or panel stops the search, even if it also takes focus.
@@ -157,7 +178,7 @@ export function renderedSource(node: Node, rule?: SiteRule, scan?: (host: Elemen
       // The slot itself is transparent to the segmenter when it is occupied.
       // Its parent still follows every rule for reading a subtree.
       const owner = slot.parentNode;
-      if (!visible(slot, rule) || !(owner instanceof Element || owner instanceof ShadowRoot) ||
+      if (textWidget(slot) || !visible(slot, rule) || !(owner instanceof Element || owner instanceof ShadowRoot) ||
           (scan && !scan(owner))) return false;
       at = slot;
       continue;

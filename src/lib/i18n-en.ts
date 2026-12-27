@@ -4,6 +4,7 @@
  * `{name}` is filled in, and `{n:one|other}` picks a word by the number in `n`.
  */
 export const EN = {
+  '嵌入页面翻译失败，请重试。': 'Translation failed in an embedded page. Please retry.',
   '部分译文的数字或符号与原文不符，已保留原文。': 'Some numbers or symbols differed in the translation. The original text was kept.',
   纯净翻译: 'Pure Translate',
   '单独查看 {n} 段译文': 'Read {n} {n:translation|translations} separately',
@@ -13,6 +14,8 @@ export const EN = {
   定位原文: 'Show on page',
   '空间不足': 'Limited space',
   '保留原有结构': 'Original structure preserved',
+  '公式': 'formula',
+  '译文可能缺少原文中的代码或符号，请对照原文。': 'Some code or symbols may be missing. Check the original text.',
 
   // Language
   跟随浏览器: 'Browser default',
@@ -118,6 +121,10 @@ export const EN = {
   '已单独翻译 {n} 段': '{n} {n:paragraph|paragraphs} translated',
   还原: 'Restore',
   '重试 {n} 段': 'Retry {n} failed',
+  换模型: 'Switch model',
+  换模型重试: 'Retry with another model',
+  '只重试这一段，不更改默认模型': 'Only this paragraph. Your default stays the same.',
+  '只重试失败的 {n} 段，不更改默认模型': 'Only {n} failed {n:paragraph|paragraphs}. Your default stays the same.',
   '翻译后可按 {keys} 切换': 'Press {keys} to switch after translating',
   显示方式: 'Display',
   翻译服务: 'Translator',

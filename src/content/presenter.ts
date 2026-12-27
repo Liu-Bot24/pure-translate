@@ -1,12 +1,13 @@
 import { type MarkupNode, parseMarkup } from '../lib/markup';
+import { t } from '../lib/i18n';
 import { ERROR_TAG, type Passage, SPINNER_TAG, TRANSLATION_TAG } from './model';
 import { MenuLabels, protectedAction, protectedLabel } from './menu-labels';
 import { isFullscreen } from './overlay';
 import { INK, TranslationInk } from './translation-ink';
 import { headingRow, type HeadingRow } from './translation-layout';
-import { planText, TextWrites, type TextWrite } from './text-projection';
+import { canShowPlainProse, planText, TextWrites, type TextWrite } from './text-projection';
 import { InPlaceStyles, RENDER, SIZE, type Decoration } from './in-place-styles';
-import { LayoutGuard, measureLayout, type ClipCache } from './layout-guard';
+import { LayoutGuard, layoutHost, measureLayout, type ClipCache } from './layout-guard';
 
 export interface Appearance {
   language: { code: string; rtl?: boolean };
@@ -20,7 +21,7 @@ export interface Appearance {
 export type View =
   | { kind: 'waiting' }
   | { kind: 'translation'; value: string }
-  | { kind: 'error'; label: string; detail: string };
+  | { kind: 'error'; label: string; detail: string; choose?: (anchor: HTMLElement) => void };
 
 export interface Output {
   /** The presentation, independent of whether it requires a separate element. */
@@ -48,6 +49,7 @@ export interface Presenter {
   releaseCopy(element: Element): void;
   resume(): void;
   menuChanged(): void;
+  styleChanged(): void;
 }
 
 class State implements Output {
@@ -59,7 +61,11 @@ class State implements Output {
   rejectedBeside: string | null = null;
   unstyled: string | null = null;
   rejectedScale = 0;
-  waitingForSpace?: HTMLElement;
+  styleVersion = 0;
+  limits?: Element[];
+  obstructingNotice?: 'waiting' | 'error';
+  waitingForSpace?: Set<Element>;
+  pendingGrowth = false;
   get connected(): boolean {
     if (this.separate) return this.passage.host.isConnected;
     return this.direct ? this.direct.every(({ node }) => node.isConnected) : !!this.element?.isConnected;
@@ -132,8 +138,15 @@ function setAttribute(element: Element, name: string, value: string | null): voi
 }
 
 function neutralize(element: Element): void {
+  // Navigation comes from a real link. An ARIA command in a clone has no handler.
+  if (element.hasAttribute('role') && /\b(?:button|link|menuitem(?:checkbox|radio)?|option|checkbox|switch|tab|radio|treeitem)\b/i.test(element.getAttribute('role')!)) {
+    element.removeAttribute('role');
+  }
   for (const name of element.getAttributeNames()) {
-    if (name === 'id' || name === RENDER || name === SIZE || name === INK || name.startsWith('on')) element.removeAttribute(name);
+    if (name === 'id' || name === RENDER || name === SIZE || name === INK || name.startsWith('on') ||
+        /^(?:tabindex|accesskey|autofocus|popover|popovertarget|popovertargetaction|aria-controls|aria-haspopup|data-action|form|contenteditable|draggable)$/.test(name)) {
+      element.removeAttribute(name);
+    }
   }
 }
 
@@ -181,7 +194,10 @@ function renderTranslation(passage: Passage, value: string): Node {
       if (!part) continue;
       const children = node.type === 'group' ? node.children : [];
       if (!part.atom) {
-        build(children, put(parent, part.element, false));
+        const link = part.element.localName === 'a';
+        const duplicate = link && placed.has(node.id);
+        if (link) placed.add(node.id);
+        build(children, duplicate ? parent : put(parent, part.element, false));
         continue;
       }
       // An atom is copied once, however the translator repeated or wrapped it.
@@ -201,16 +217,50 @@ function renderTranslation(passage: Passage, value: string): Node {
     const clone = copy(part.element, true, part.copyNodes);
     if (clone) root.append(' ', clone);
   }
+  // A model may also nest two *different* destinations. Neither is
+  // trustworthy for the combined words. Unwrap only the detached copies.
+  if (parts.size) for (const inner of top.querySelectorAll('a a')) {
+    const outer = inner.parentElement?.closest('a');
+    outer?.replaceWith(...outer.childNodes);
+    inner.replaceWith(...inner.childNodes);
+  }
   return top;
 }
 
-function renderView(passage: Passage, view: View): Node {
+function renderView(passage: Passage, view: View, retry: () => void): Node {
   if (view.kind === 'translation') return renderTranslation(passage, view.value);
   if (view.kind === 'waiting') return document.createElement(SPINNER_TAG);
   const error = document.createElement(ERROR_TAG);
   error.textContent = view.label;
   error.title = view.detail;
-  return error;
+  const keyboard = (el: HTMLElement, run: () => void) => {
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    el.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.isTrusted && !event.repeat && el.isConnected && !isFullscreen()) run();
+    });
+  };
+  keyboard(error, retry);
+  if (!view.choose) return error;
+  const other = document.createElement('span');
+  other.setAttribute('data-pt-retry-model', '');
+  other.setAttribute('aria-haspopup', 'menu');
+  other.setAttribute('aria-expanded', 'false');
+  other.setAttribute('aria-label', t('换模型重试'));
+  other.textContent = t('换模型');
+  const choose = () => view.choose?.(other);
+  keyboard(other, choose);
+  other.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.isTrusted) choose();
+  });
+  const actions = document.createDocumentFragment();
+  actions.append(error, other);
+  return actions;
 }
 
 function place(element: HTMLElement, { host, nodes, fillsHost, sources }: Passage): void {
@@ -242,39 +292,101 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   const writes = new TextWrites();
   const styles = new InPlaceStyles();
   const ink = new TranslationInk();
-  // Reconsider a rejected result only after its *restored* box grows.
+  // Reconsider a rejected result only after its restored box gains space.
   // Moving the mouse, scrolling or our own rollback must not start a loop.
-  const waiting = new Map<HTMLElement, { states: Set<State>; size?: DOMRectReadOnly }>();
+  const waiting = new Map<Element, { states: Set<State>; size?: DOMRectReadOnly; clipped?: boolean }>();
   let resize: ResizeObserver | undefined;
+  let returning: IntersectionObserver | undefined;
+  let styleVersion = 0;
+
+  function resetFit(state: State) {
+    state.rejected = state.rejectedBeside = state.unstyled = state.inlineBeside = null;
+    state.rejectedScale = 0;
+  }
+
+  function retryFit(state: State) {
+    if (!state.connected || state.separate !== 'layout') return;
+    if (document.hidden || isFullscreen()) {
+      state.pendingGrowth = true;
+      return;
+    }
+    state.pendingGrowth = false;
+    resetFit(state);
+    redraw?.(state);
+  }
+
+  function checkWaiting() {
+    if (document.hidden || isFullscreen()) return;
+    for (const [host, group] of waiting) {
+      for (const state of group.states) {
+        if (state.pendingGrowth || (state.passage.glyphRow && host === state.passage.host &&
+            headingRow(state.passage, null))) retryFit(state);
+      }
+    }
+  }
 
   function watchSpace(state: State) {
-    const host = state.passage.host;
-    if (!redraw || !(host instanceof HTMLElement) || typeof ResizeObserver === 'undefined') return;
-    let group = waiting.get(host);
-    if (!group) {
-      if (waiting.size >= 128) return;
-      waiting.set(host, (group = { states: new Set() }));
-      resize ??= new ResizeObserver(entries => {
-        for (const { target, contentRect: rect } of entries) {
-          const pending = waiting.get(target as HTMLElement);
-          if (!pending || !rect.width || !rect.height || isFullscreen() || document.hidden) continue;
-          const prev = pending.size;
-          pending.size = rect;
-          if (!prev || !(rect.width > prev.width + 2 || (rect.height > prev.height + 2 && rect.width >= prev.width))) continue;
-          for (const output of pending.states) {
-            if (!output.connected || output.separate !== 'layout') continue;
-            output.rejected = output.rejectedBeside = output.unstyled = output.inlineBeside = null;
-            redraw(output);
+    const host = layoutHost(state);
+    if (!redraw || !host || typeof ResizeObserver === 'undefined') return;
+    resize ??= new ResizeObserver(entries => {
+      for (const { target, contentRect: rect } of entries) {
+        const pending = waiting.get(target);
+        if (!pending || !rect.width || !rect.height) continue;
+        const prev = pending.size;
+        if (!prev || rect.width < prev.width || rect.height < prev.height) pending.size = rect;
+        // Keep the baseline through small increments in a gradual expansion.
+        if (!prev || !(rect.width > prev.width + 2 || (rect.height > prev.height + 2 && rect.width >= prev.width))) continue;
+        pending.size = rect;
+        for (const output of pending.states) retryFit(output);
+      }
+    });
+    // A collapsing toolbar can push the original across its card's edge and
+    // back without a size change. Only retry a real clipped -> visible transition
+    // of the restored host. A scroll past the viewport alone is not enough.
+    if (state.limits?.length && typeof IntersectionObserver !== 'undefined') {
+      returning ??= new IntersectionObserver(entries => {
+        for (const { target, intersectionRatio, boundingClientRect: rect } of entries) {
+          const pending = waiting.get(target);
+          if (!pending) continue;
+          if (intersectionRatio < 1) {
+            pending.clipped = [...pending.states].some(s => layoutHost(s) === target && s.limits?.some(edge => {
+              if (edge === target) return false;
+              const box = edge.getBoundingClientRect();
+              return rect.top < box.top - 2 || rect.bottom > box.bottom + 2 ||
+                rect.left < box.left - 2 || rect.right > box.right + 2;
+            }));
+            if (pending.clipped) continue;
           }
+          returning?.unobserve(target);
+          if (!pending.clipped) continue;
+          pending.clipped = false;
+          for (const s of pending.states) if (layoutHost(s) === target) retryFit(s);
         }
-      });
-      resize.observe(host);
+      }, { threshold: 1 });
     }
-    group.states.add(state);
-    state.waitingForSpace = host;
+    // When a card opens, its clip can grow without moving the original text.
+    for (const box of [host, ...(state.limits ?? [])]) {
+      let group = waiting.get(box);
+      if (!group) {
+        if (waiting.size >= 128) continue;
+        if (!waiting.size) window.addEventListener('resize', checkWaiting);
+        waiting.set(box, (group = { states: new Set() }));
+        resize.observe(box);
+      }
+      group.states.add(state);
+      if (box === host && state.limits?.length) returning?.observe(box);
+      (state.waitingForSpace ??= new Set()).add(box);
+    }
   }
-  const guard = redraw && new LayoutGuard((output) => {
+  const guard = redraw && new LayoutGuard((output, limits) => {
     const state = output as State;
+    if (state.element && (state.shown?.kind === 'waiting' || state.shown?.kind === 'error')) {
+      // The popup still shows status and offers retry, including model choice.
+      state.obstructingNotice = state.shown.kind;
+      redraw(state);
+      return;
+    }
+    state.limits = limits;
     if (state.element && state.shown?.kind === 'translation') {
       // A fixed card can be too short for a second line but still wide
       // enough for both texts. Try inline once, without resizing the card.
@@ -300,7 +412,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
       if (state.shown?.kind !== 'error' || state.element !== element) return;
       event.preventDefault();
       event.stopPropagation();
-      state.onRetry();
+      if (event.isTrusted && !isFullscreen()) state.onRetry();
     });
     outputs.set(element, state);
     return element;
@@ -308,14 +420,18 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
 
   function clear(state: State) {
     ink.track(state, null);
-    const host = state.waitingForSpace;
-    if (host) {
-      const group = waiting.get(host);
-      if (group?.states.delete(state) && !group.states.size) {
-        resize?.unobserve(host);
-        waiting.delete(host);
+    if (state.waitingForSpace) {
+      for (const box of state.waitingForSpace) {
+        const group = waiting.get(box);
+        if (group?.states.delete(state) && !group.states.size) {
+          resize?.unobserve(box);
+          returning?.unobserve(box);
+          waiting.delete(box);
+        }
       }
+      if (!waiting.size) window.removeEventListener('resize', checkWaiting);
       state.waitingForSpace = undefined;
+      state.pendingGrowth = false;
     }
     if (menus && state.separate) {
       menus.forget(state);
@@ -352,7 +468,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
     setAttribute(element, 'slot', slotOf(state.passage));
     if (view.kind === 'translation') state.refreshLinks();
     if (state.stale || !sameView(state.shown, view)) {
-      element.replaceChildren(renderView(state.passage, view));
+      element.replaceChildren(renderView(state.passage, view, state.onRetry));
       state.shown = view;
       state.stale = false;
     }
@@ -369,7 +485,8 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
         decoration: Decoration | null; baseline: ReturnType<typeof measureLayout> };
 
   function prepare(state: State, view: View | null, look: Appearance, clips: ClipCache): Plan {
-    if (!view) return { state, kind: 'remove' };
+    if (!view || state.obstructingNotice === view.kind) return { state, kind: 'remove' };
+    state.obstructingNotice = undefined;
     const passage = state.passage;
     // A menu can dispatch commands by its text or child order. Even adding a
     // spinner or a bilingual sibling can change the action or the hit target.
@@ -377,17 +494,17 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
       return view.kind === 'translation' ? { state, kind: 'menu', view } : { state, kind: 'remove' };
     }
     if (passage.glyphRow && view.kind !== 'translation') return { state, kind: 'remove' };
-    if (look.fontScale < state.rejectedScale) {
-      state.rejected = state.rejectedBeside = state.unstyled = state.inlineBeside = null;
-      state.rejectedScale = 0;
+    if (state.styleVersion !== styleVersion || look.fontScale < state.rejectedScale) {
+      resetFit(state);
+      state.styleVersion = styleVersion;
     }
-    if (!look.translationOnly || view.kind !== 'translation') {
+    if (!look.translationOnly || view.kind !== 'translation' || canShowPlainProse(passage, view.value)) {
       if (view.kind === 'translation' && state.rejectedBeside === view.value) {
         return { state, kind: 'separate', view, reason: 'layout' };
       }
       const row = view.kind === 'translation' ? headingRow(passage, state.element) : null;
       if (passage.glyphRow && !row) return { state, kind: 'separate', view, reason: 'layout' };
-      const baseline = guard && view.kind === 'translation' ? measureLayout(state, clips, true) : null;
+      const baseline = guard ? measureLayout(state, clips, true) : null;
       return { state, kind: 'beside', view, row, baseline };
     }
     if (state.rejected === view.value) return { state, kind: 'separate', view, reason: 'layout' };
@@ -403,15 +520,41 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
   }
 
   return {
-    resume: () => { guard?.resume(); menus?.schedule(); },
+    resume: () => { guard?.resume(); menus?.schedule(); checkWaiting(); },
+    styleChanged: () => { styleVersion++; },
     menuChanged: () => menus?.changed(),
     open: (passage, onRetry) => new State(passage, onRetry),
 
     update(changes) {
       const look = appearance();
-      // No interleaved layout reads, including when the whole page changes mode.
+      const batch = Array.from(changes);
+      // Remove obsolete bilingual copies as one batch. They must not enlarge
+      // the original baseline or push a control out of the pre-write snapshot.
+      for (const [output, view] of batch) {
+        const state = output as State;
+        if (state.element && view?.kind === 'translation' &&
+            ((look.translationOnly && !canShowPlainProse(state.passage, view.value)) ||
+              (state.inlineBeside === view.value && !state.element.hasAttribute('data-pt-inline')))) clear(state);
+      }
+      // Sample the page as it is now, without our own previous copy, spinner
+      // or error contributing to the size. Keep the actual nodes and preserve
+      // a site's hidden state. Perform one read phase for the entire batch.
+      const hidden: [HTMLElement, string | null][] = [];
       const clips: ClipCache = new Map();
-      const plans = Array.from(changes, ([output, view]) => prepare(output as State, view, look, clips));
+      let plans: Plan[];
+      try {
+        for (const [output] of batch) {
+          const el = output.element;
+          if (!el?.isConnected || el.hasAttribute('hidden')) continue;
+          // Author rules such as p > * { display:block } override [hidden].
+          // Suppress only our own copy and restore its exact inline styling.
+          hidden.push([el, el.getAttribute('style')]);
+          el.style.setProperty('display', 'none', 'important');
+        }
+        plans = batch.map(([output, view]) => prepare(output as State, view, look, clips));
+      } finally {
+        for (const [el, style] of hidden) setAttribute(el, 'style', style);
+      }
       for (const plan of plans) {
         const { state } = plan;
         if (plan.kind === 'beside') {
@@ -430,7 +573,7 @@ export function createPresenter(appearance: () => Appearance, redraw?: (output: 
           state.separate = plan.reason;
           state.shown = plan.view;
           if (plan.reason === 'layout') {
-            state.rejectedScale = look.fontScale;
+            state.rejectedScale = Math.min(state.rejectedScale || Infinity, look.fontScale);
             watchSpace(state);
           }
         } else if (plan.kind === 'direct') {

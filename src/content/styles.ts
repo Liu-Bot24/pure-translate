@@ -7,14 +7,18 @@ const LEGACY = 'pt-translation';
 const D = '[' + RENDER + '~="v1"]';
 // A bare control label must not become the event target for a delegated click. Leave
 // translated links, spinners and retry controls alone.
-const CLICKABLE = ':is(button,[role="button"],[role="option"],[role="tab"],[role="menuitem"])';
+const CLICKABLE = ':is(button,[role="button" i],[role="option" i],[role="tab" i],[role="menuitem" i])';
+
+// An icon beside a bare caption mustn't change event delegation. A translated
+// link, retry control or spinner is never a passive caption.
+const CAPTION = ':is(:only-child,svg + pttranslation:last-child,pttranslation:first-child:has(+ svg:last-child)):not(:has(*))';
 
 export const TRANSLATION_CSS = `
 ${T}:where(:not([hidden])){display:block;margin:.3em 0 .1em;white-space:pre-line;overflow-wrap:anywhere;text-decoration:none;}
 ${T}:where([data-pt-inline]:not([hidden])){display:inline;margin:0 0 0 .5em;}
 ${T}[data-pt-intro]:not([data-pt-inline]){font-size:min(1em,1rem);line-height:1.4;letter-spacing:normal;white-space:normal;margin:.2em 0 0;}
 :is(h1,h2,[role="heading" i])>${T}[data-pt-intro]:not([data-pt-inline]){font-size:min(1em,1.5rem);line-height:1.25;}
-${CLICKABLE} ${T}[data-pt-style]:only-child:not(:has(*)){pointer-events:none;}
+${CLICKABLE} ${T}[data-pt-style]${CAPTION}{pointer-events:none;}
 :is(h1,h2,h3,h4,h5,h6):has(>${T}[data-pt-row="flex"]:only-child){flex-wrap:wrap!important;}
 ${T}[data-pt-row="flex"]:only-child{inline-size:100%;min-inline-size:0;box-sizing:border-box;}
 ${T}[data-pt-row="letters"]{flex:0 0 100%;min-inline-size:0;box-sizing:border-box;}
@@ -28,11 +32,15 @@ ${T}[data-pt-style="border"]:not([data-pt-inline]){border-left:3px solid rgba(59
 ${D}[${RENDER}~="highlight"],${T}[data-pt-style="highlight"]{background:rgba(250,204,21,.24);border-radius:3px;box-decoration-break:clone;-webkit-box-decoration-break:clone;}
 ${T}[data-pt-style="card"]:not([data-pt-inline]){background:rgba(127,127,127,.1);border-radius:6px;padding:.45em .7em;margin:.45em 0 .25em;}
 :where(${D}[${RENDER}~="blur"],${T}[data-pt-style="blur"]){filter:blur(4px);}
-:where(${D}[${RENDER}~="blur"]:hover,${T}[data-pt-style="blur"]:hover,${CLICKABLE}:hover>${T}[data-pt-style="blur"]:only-child:not(:has(*))){filter:none;}
+:where(${D}[${RENDER}~="blur"]:hover,${T}[data-pt-style="blur"]:hover,${CLICKABLE}:hover ${T}[data-pt-style="blur"]${CAPTION}){filter:none;}
 ${D}[${RENDER}~="italic"],${T}[data-pt-style="italic"]{font-style:italic;}
 ${D}[${RENDER}~="bold"],${T}[data-pt-style="bold"]{font-weight:600;}
 ${T} > ${SPINNER_TAG}:where(:not([hidden])){display:inline-block;width:.8em;height:.8em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;opacity:.45;vertical-align:-.1em;animation:pt-spin .8s linear infinite;}
 ${T} > ${ERROR_TAG}{cursor:pointer;color:#dc2626;font-size:.85em;}
+${T} > [data-pt-retry-model]{display:inline-block;cursor:pointer;margin-inline-start:.75em;padding-inline-start:.75em;border-inline-start:1px solid color-mix(in srgb,currentColor 25%,transparent);color:inherit;font-size:.85em;line-height:1.1;white-space:nowrap;}
+${T} > [data-pt-retry-model]::after{content:'';display:inline-block;width:.35em;height:.35em;vertical-align:.2em;margin-inline-start:.45em;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);}
+${T} > :is(${ERROR_TAG},[data-pt-retry-model]):hover{text-decoration:underline;}
+${T} > :is(${ERROR_TAG},[data-pt-retry-model]):focus-visible{outline:2px solid currentColor;outline-offset:2px;}
 @keyframes pt-spin{to{transform:rotate(360deg)}}
 ${D}[${RENDER}~="rtl"]{direction:rtl;unicode-bidi:isolate;}
 /* Match the specificity of a tag rule. A class hiding text must still win. */

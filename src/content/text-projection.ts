@@ -1,5 +1,7 @@
-import { alignedText, hasMarkup } from '../lib/markup';
+import { alignedText, hasMarkup, stripMarkup } from '../lib/markup';
 import { changedFigures } from '../lib/text-filter';
+import { explicitCommand } from './menu-labels';
+import { renderedIn } from './player-boundary';
 import { closestAcross, CONTROL_SELECTOR } from './source-policy';
 import type { Passage, SourceText } from './model';
 
@@ -103,9 +105,8 @@ function subtitle(sources: SourceText[], value: string): string[] | null {
   if (first.link || second.link || !/^[:：]/.test(second.value.trim()) ||
       /[:：\r\n]/.test(first.value + second.value.trim().slice(1))) return null;
   for (const { node } of sources) {
-    const parent = node.parentElement;
-    if (!parent || parent.closest('button,input,label,select,summary,[onclick],[tabindex],[contenteditable],' +
-        '[role="button"],[role="option"],[role="tab"],[role="menuitem"],[role="link"],[aria-controls]')) return null;
+    if (!node.parentElement || closestAcross(node, CONTROL_SELECTOR)) return null;
+    for (let at = renderedIn(node); at; at = renderedIn(at)) if (at.matches(CONTROL_SELECTOR)) return null;
   }
   // Do not allow a colon to transfer an amount to a different semantic run.
   const pieces = /^([^:：\r\n]+)([:：][^:：\r\n]+)$/.exec(value.trim());
@@ -115,21 +116,78 @@ function subtitle(sources: SourceText[], value: string): string[] | null {
     ? values : null;
 }
 
+const NON_PROSE = CONTROL_SELECTOR + ',[aria-live],[data-action],[role]:not([role="main" i],[role="article" i],[role="paragraph" i])';
+
+/** Only plain prose with passive, inline emphasis. Never relax the mapping
+ * for links, controls, code, injected widgets or separately styled runs. */
+function simpleEmphasis({ host, sources, parts, fillsHost, nodes }: Passage): boolean {
+  if (!fillsHost || !parts.size || !(host instanceof HTMLElement) || !host.matches('p,li,blockquote,div') ||
+      (host.localName !== 'p' && !host.closest('main,article,[role="main" i],[role="article" i]')) ||
+      host.shadowRoot || host.onclick || closestAcross(host, NON_PROSE)) return false;
+  const style = getComputedStyle(host);
+  if (style.cursor === 'pointer' || !/^(block|list-item)$/.test(style.display)) return false;
+  for (let at = renderedIn(host); at; at = renderedIn(at)) if (at.matches(NON_PROSE)) return false;
+  const marks = new Set<Element>();
+  for (const { atom, element } of parts.values()) {
+    if (atom || !(element instanceof HTMLElement) || !element.matches('strong,em,b,i') ||
+        element.parentElement !== host || element.getAttributeNames().some(name => name !== 'class') || element.onclick ||
+        element.childNodes.length !== 1 || !(element.firstChild instanceof Text)) return false;
+    const style = getComputedStyle(element);
+    if (style.display !== 'inline' || style.cursor === 'pointer' || style.position !== 'static' ||
+        (element.classList.length && ['::before', '::after'].some(p =>
+          !/^(none|normal)$/.test(getComputedStyle(element, p).content)))) return false;
+    marks.add(element);
+  }
+  return nodes.every(n => n instanceof Text || (n instanceof Element && marks.has(n))) &&
+    sources.every(s => !s.link && (s.parent === host || (s.parent instanceof Element && marks.has(s.parent))));
+}
+
+/** A model can move a sentence stop outside the last emphasis or vice
+ * versa. Change only the formatting boundary and re-run strict alignment. */
+function alignSentenceStop(passage: Passage, value: string, originals: string[]): string[] | null {
+  const edge = /(?:([.!?。！？])(<\/g\d+>)|(<\/g\d+>)([.!?。！？]))$/u;
+  // Ignore ASCII padding only at the final CJK stop after a closing tag.
+  value = value.replace(/(<\/g\d+>)[ \t]+([。！？])$/u, '$1$2');
+  const src = edge.exec(passage.payload);
+  const dst = edge.exec(value);
+  if (!src || !dst || !!src[1] === !!dst[1] || (src[2] ?? src[3]) !== (dst[2] ?? dst[3]) ||
+      !simpleEmphasis(passage) || changedFigures(passage.text, stripMarkup(value)) ||
+      changedSymbol(passage.sources, stripMarkup(value))) return null;
+  const stop = dst[1] ?? dst[4]!;
+  const tag = dst[2] ?? dst[3]!;
+  return alignedText(passage.payload, value.slice(0, dst.index) + (src[1] ? stop + tag : tag + stop), originals);
+}
+
+/** If the model discarded only formatting, keep the original emphasis
+ * intact and put the unmarked sentence beside it, subject to layout checks. */
+export function canShowPlainProse(passage: Passage, value: string): boolean {
+  return passage.parts.size > 0 && !!value.trim() && !/[<>\r\n]/.test(value) &&
+    simpleEmphasis(passage) && !changedFigures(passage.text, value) && !changedSymbol(passage.sources, value);
+}
+
 /** Reject ambiguous runs rather than merging Text nodes or moving links. */
-export function planText({ host, parts, payload, sources }: Passage, value: string): TextWrite[] | null {
+export function planText(passage: Passage, value: string): TextWrite[] | null {
+  const { host, parts, payload, sources } = passage;
   if (!sources?.length || !value.trim()) return null;
-  if (!parts.size && /<\/?[gx]\d/i.test(value)) return null;
+  // An example such as "Use <g1> here" did not issue any placeholders.
+  const literal = !parts.size && hasMarkup(payload) && sources.length === 1;
+  if (literal) {
+    const tokens = (s: string) => s.match(/<\/?[gx]\d+[^>]*>/gi)?.join('\0');
+    if (tokens(payload) !== tokens(value)) return null;
+  } else if (!parts.size && /<\/?[gx]\d/i.test(value)) return null;
   let previous: Text | undefined;
   for (const { node, parent, link, href } of sources) {
+    if (link && explicitCommand(link)) return null;
     if (node.parentNode !== parent || !host.contains(node) || node.previousSibling?.nodeType === 3 ||
         node.nextSibling?.nodeType === 3 || (node.parentElement?.closest('a') ?? null) !== link ||
         (link?.getAttribute('href') ?? null) !== href) return null;
     if (previous && !(previous.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
     previous = node;
   }
-  const runs = sources.length === 1 && !parts.size && !hasMarkup(payload) && !hasMarkup(value)
+  const originals = sources.map(s => s.value);
+  const runs = literal || (sources.length === 1 && !parts.size && !hasMarkup(payload) && !hasMarkup(value))
     ? [value.trim()]
-    : alignedText(payload, value, sources.map(s => s.value)) ??
+    : alignedText(payload, value, originals) ?? alignSentenceStop(passage, value, originals) ??
       (!parts.size && !hasMarkup(payload) && !hasMarkup(value) ? subtitle(sources, value) ?? fixedEdge(host, sources, value) : null);
   if (!runs) return null;
   return sources.map((source, i) => {

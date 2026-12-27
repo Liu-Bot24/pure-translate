@@ -1,7 +1,7 @@
 import { isControlLabel, isReaderLabel, isTranslatableText } from '../lib/text-filter';
 import { TRANSLATION_TAG, isShortLabel, type Host, type Part, type Passage, type SourceText } from './model';
 import { componentRoot, OVERLAY_TAG } from './overlay';
-import { concealedByStyle, concealedText, CONTROL_SELECTOR, masked, SCREEN_READER_ONLY, visible } from './source-policy';
+import { concealedByStyle, concealedText, CONTROL_SELECTOR, masked, SCREEN_READER_ONLY, textWidget, visible } from './source-policy';
 import { parentAcross, renderedIn } from './player-boundary';
 
 export interface SegmenterPolicy {
@@ -140,7 +140,7 @@ function isControl(element: Element): boolean {
   return (
     tag === 'button' || tag === 'summary' ||
     (tag === 'label' && (element.hasAttribute('for') || !!element.querySelector('input,select,textarea'))) ||
-    CONTROL_ROLES.has(element.getAttribute('role') ?? '')
+    CONTROL_ROLES.has(element.getAttribute('role')?.trim().toLowerCase() ?? '')
   );
 }
 
@@ -277,7 +277,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
     // The effective value: inherited, switched off by contenteditable=false, on everywhere under designMode.
     if (policy.excluded(element) || (element as HTMLElement).isContentEditable ||
-        element.hasAttribute('inert') || element.getAttribute('role')?.toLowerCase() === 'textbox') return WALLED;
+        element.hasAttribute('inert') || textWidget(element)) return WALLED;
 
     const style = getComputedStyle(element);
     const display = style.display;
@@ -527,7 +527,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
   }
 
   function addAtom(element: Element, words: string, media: boolean, copyNodes?: ReadonlySet<Node>,
-                   copyRoots?: ReadonlySet<ShadowRoot>): void {
+                   copyRoots?: ReadonlySet<ShadowRoot>, formula = false): void {
     if (live >= MAX_PARTS) {
       // Never fall back to unescaped, verbatim page content. An omitted
       // code/opt-out token would also change the meaning of the sentence.
@@ -536,7 +536,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     }
     if (words !== '') standApart(words);
     settlePayload();
-    slots.push({ part: { element, atom: true, media, words, copyNodes, copyRoots }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
+    slots.push({ part: { element, atom: true, media, formula, words, copyNodes, copyRoots }, open: pieces.push('') - 1, close: -1, from: content, to: 0 });
     live++;
     content++;
     spaced = false;
@@ -604,7 +604,7 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
 
   function addVerbatim(element: Element, formula = false): void {
     const { words, copyNodes, copyRoots } = localContents(element, formula);
-    addAtom(element, words, false, copyNodes, copyRoots);
+    addAtom(element, words, false, copyNodes, copyRoots, formula);
   }
 
   function look(info: Info, style: CSSStyleDeclaration): string {
@@ -870,10 +870,12 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
     copiesVisible(passage) {
       for (const part of passage.parts.values()) {
         if (!part.copyNodes?.size) continue;
+        if (!part.element.isConnected || !passage.host.contains(part.element)) return false;
         const { kind } = classify(part.element);
         if (kind !== WORDS && kind !== ATOM) return false;
-        const current = localContents(part.element, kind === ATOM).copyNodes;
-        for (const node of part.copyNodes) if (!current.has(node)) return false;
+        const current = localContents(part.element, kind === ATOM);
+        if (part.words !== current.words) return false;
+        for (const node of part.copyNodes) if (!current.copyNodes.has(node)) return false;
       }
       return true;
     },
@@ -894,10 +896,20 @@ export function createSegmenter(policy: SegmenterPolicy): Segmenter {
         children.push(root);
       }
       let divided = false;
+      let slot: HTMLSlotElement | null = null;
       const collapsed = element?.localName === 'details' && !element.hasAttribute('open');
       reset();
       for (let node = host.firstChild; node; node = node.nextSibling) {
         if (collapsed && node.nodeType === Node.TEXT_NODE) continue;
+        // Two projected siblings may land in different controls. Never
+        // translate them together or append a combined copy to the last slot.
+        if (root && (node instanceof Element || node instanceof Text) && node.assignedSlot) {
+          if (slot && node.assignedSlot !== slot) {
+            divided = true;
+            finish(host, false, false, passages, control);
+          }
+          slot = node.assignedSlot;
+        }
         const before = content;
         if (node.nodeType === Node.TEXT_NODE) {
           // Next to a shadow tree only slotted text is rendered.
